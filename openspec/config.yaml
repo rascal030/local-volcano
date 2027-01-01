@@ -1,0 +1,23 @@
+schema: spec-driven
+
+context: |
+  The app is static, dependency-free HTML/CSS/JavaScript with Node.js built-in tests.
+  Calibration, serial numbers, selected settings, and device status are private and local to IndexedDB; public Git files must not contain them.
+  Actuator changes require explicit Start, safe stop/abort behavior, and supervised physical acceptance; mocked tests are not physical validation.
+  Fill volume is estimated from local calibration, never measured by BLE; UI must not encourage complete filling or overpressure.
+
+rules:
+  proposal:
+    - State safety, privacy, and non-goals
+  specs:
+    - Use observable behavior and GIVEN/WHEN/THEN scenarios
+  tasks:
+    - Include verification in every checkbox task
+
+operations:
+  apply:
+    guidance:
+      - Keep implementation within the approved change and update artifacts if reality differs
+  archive:
+    guidance:
+      - Archive only after implementation and required supervised acceptance are complete

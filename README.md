@@ -70,6 +70,19 @@ npm run check
 
 The suite covers preset privacy validation, schedule rounding, automatic calibration persistence and migration, active-fill clocks, BLE discovery options, command serialization and confirmation, stop failures, temperature timeouts, background aborts, late callbacks, and rendering of every application view.
 
+## OpenSpec backlog
+
+Active planning changes, in recommended implementation order:
+
+1. [BLE connection recovery](openspec/changes/harden-ble-connection-recovery/proposal.md) — serialized GATT work, late-timeout prevention, truthful connection state, safe recovery, and [sanitized diagnostics](openspec/changes/harden-ble-connection-recovery/tasks.md).
+2. [Estimated fill visualization](openspec/changes/add-estimated-fill-visualization/proposal.md) — target-fill animation, program-step progress, optional estimated liters, and [implementation tasks](openspec/changes/add-estimated-fill-visualization/tasks.md).
+
+These artifacts are planning only; implementation starts after plan approval. Connection recovery comes first because animation and estimates are misleading when device state is uncertain.
+
+```sh
+OPENSPEC_TELEMETRY=0 npx --yes @fission-ai/openspec validate --strict --all
+```
+
 ## Serve the app
 
 Web Bluetooth requires a secure context. Desktop Chromium accepts `http://localhost`; Bluefy on iPhone requires HTTPS. Do not open `index.html` through `file://`.
