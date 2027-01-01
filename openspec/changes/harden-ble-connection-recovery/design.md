@@ -57,7 +57,9 @@ Preserve browser error name, message, and numeric code at the failing stage inst
 
 ### 3. Derive UI from a connection-health state machine
 
-Add a pure reducer with explicit `connecting`, `healthy`, `uncertain`, and `disconnected` states. Healthy requires a current generation, GATT connection, no timeout taint, and a fresh complete status. Command timeouts and stale status move the presentation to uncertain even if `device.gatt.connected` remains true.
+Add a pure reducer with explicit `connecting`, `healthy`, `uncertain`, and `disconnected` states. Healthy requires a current generation, GATT connection, no timeout taint, and a fresh complete status. Command timeouts and stale status move the presentation to uncertain even if `device.gatt.connected` remains true. Simple staleness can be cleared by an explicit complete read; a timeout-tainted generation cannot and requires reconnecting.
+
+Notification-only values are marked `complete: false`, labeled as non-complete, and excluded from Start eligibility until a complete polled status arrives.
 
 Unexpected disconnect must preserve the last confirmed runner or calibration snapshot and timestamp, marked stale, rather than calling the idle-reset path. A user-initiated disconnect may clear session context only after the requested stop outcome is confirmed or explicitly acknowledged as unknown.
 
@@ -77,7 +79,7 @@ Existing visibility-change abort behavior remains intact, and foregrounding neve
 
 ### 5. Add bounded, sanitized local diagnostics
 
-Store a bounded diagnostic event buffer under a separate local IndexedDB key. Use a field whitelist containing timestamps, generation, operation type and stage, queue wait, execution duration, visibility state, and sanitized error classification. Exclude serial numbers, identity values, calibration profiles, raw status payloads, temperatures, and characteristic contents.
+Store a bounded diagnostic event buffer under a separate local IndexedDB key. Use a field whitelist containing timestamps, generation, operation type and stage, queue wait, execution duration, visibility state, and sanitized error classification. Exclude serial numbers, identity values, calibration profiles, raw status payloads, temperatures, and characteristic contents. Redaction history persists after the active identity is cleared, and events are flushed at connection, error, visibility, export, and clearing transitions.
 
 Provide explicit copy/export and clear actions with confirmation. There is no automatic upload, analytics, or remote logging. The supervised acceptance record separately captures user-supplied iOS, Bluefy, app, and Volcano firmware versions plus other-client and Auto-Lock conditions; those values are never committed to Git.
 
@@ -100,7 +102,7 @@ First retain the late-write and concurrency reproductions as regression tests. A
 
 - Existing calibration, presets, and device settings require no migration.
 - Add only a separate local diagnostic store; clearing it must not affect calibration or presets.
-- Deliver through the existing draft planning PR, then use a separate implementation PR after plan approval. Do not merge or publish automatically.
+- Planning PR #6 is merged. Deliver the implementation through a ready PR for CI and merge after automated checks pass under the user’s standing iPhone delivery instruction; do not claim physical acceptance from that merge.
 - Rollback must retain the regression tests and must not restore the known late-write behavior without an explicit safety review.
 
 ## Verification Strategy

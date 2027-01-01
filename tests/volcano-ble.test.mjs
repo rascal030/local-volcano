@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   VOLCANO_UUIDS,
+  VolcanoReadonlyClient,
   createVolcanoDeviceRequestOptions
 } from "../volcano-ble.js";
 
@@ -58,4 +59,153 @@ test("each device request receives independent options", () => {
   first.optionalServices.length = 0;
   const second = createVolcanoDeviceRequestOptions(browserNavigator);
   assert.equal(second.optionalServices.length, 2);
+});
+
+function uint16(value) {
+  const buffer = new ArrayBuffer(2);
+  new DataView(buffer).setUint16(0, value, true);
+  return buffer;
+}
+
+function createFakeDevice({ failRead = null } = {}) {
+  let active = 0;
+  let maximumActive = 0;
+  const listeners = new Map();
+  const gattListeners = new Set();
+  const notifications = new Set();
+  const operation = async callback => {
+    active += 1;
+    maximumActive = Math.max(maximumActive, active);
+    await new Promise(resolve => setTimeout(resolve, 1));
+    try {
+      return await callback();
+    } finally {
+      active -= 1;
+    }
+  };
+  const valueFor = characteristicUuid => {
+    if (characteristicUuid === failRead) throw new Error("identity exploded");
+    if (characteristicUuid === VOLCANO_UUIDS.currentTemperature || characteristicUuid === VOLCANO_UUIDS.targetTemperature) return uint16(1800);
+    if (characteristicUuid === VOLCANO_UUIDS.prjstat1 || characteristicUuid === VOLCANO_UUIDS.prjstat2) return uint16(0);
+    if (characteristicUuid === VOLCANO_UUIDS.model) return new TextEncoder().encode("Volcano Hybrid");
+    if (characteristicUuid === VOLCANO_UUIDS.serialNumber) return new TextEncoder().encode("SERIAL123");
+    if (characteristicUuid === VOLCANO_UUIDS.firmware) return new TextEncoder().encode("1.0");
+    if (characteristicUuid === VOLCANO_UUIDS.bleFirmware) return new TextEncoder().encode("2.0");
+    return uint16(0);
+  };
+  const characteristic = characteristicUuid => ({
+    readValue: () => operation(() => valueFor(characteristicUuid)),
+    startNotifications: () => operation(() => { notifications.add(characteristicUuid); }),
+    addEventListener: (name, listener) => {
+      if (!listeners.has(characteristicUuid)) listeners.set(characteristicUuid, new Set());
+      listeners.get(characteristicUuid).add(listener);
+    },
+    removeEventListener: (name, listener) => listeners.get(characteristicUuid)?.delete(listener)
+  });
+  const characteristics = new Map();
+  const characteristicFor = characteristicUuid => {
+    if (!characteristics.has(characteristicUuid)) characteristics.set(characteristicUuid, characteristic(characteristicUuid));
+    return characteristics.get(characteristicUuid);
+  };
+  const service = { getCharacteristic: characteristicUuid => operation(() => characteristicFor(characteristicUuid)) };
+  const server = { getPrimaryService: () => operation(() => service) };
+  const gatt = {
+    connected: false,
+    connect: () => operation(() => {
+      gatt.connected = true;
+      return server;
+    }),
+    disconnect: () => { gatt.connected = false; }
+  };
+  const device = {
+    gatt,
+    addEventListener: (name, listener) => gattListeners.add(listener),
+    removeEventListener: (name, listener) => gattListeners.delete(listener),
+    emitDisconnect: () => {
+      gatt.connected = false;
+      for (const listener of gattListeners) listener();
+    }
+  };
+  return {
+    device,
+    characteristics,
+    notifications,
+    getMaxActive: () => maximumActive,
+    emit: (characteristicUuid, value) => {
+      for (const listener of listeners.get(characteristicUuid) ?? []) listener({ target: { value } });
+    }
+  };
+}
+
+function installNavigator(t, device) {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      userAgent: "Desktop",
+      platform: "MacIntel",
+      maxTouchPoints: 0,
+      bluetooth: { requestDevice: async () => device }
+    }
+  });
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, "navigator", descriptor);
+    else delete globalThis.navigator;
+  });
+}
+
+test("client setup is serialized and shares its queue with control", async t => {
+  const fake = createFakeDevice();
+  installNavigator(t, fake.device);
+  let identity = null;
+  const client = new VolcanoReadonlyClient({ initialGeneration: 41, onIdentity: value => { identity = value; } });
+  await client.connect();
+
+  assert.equal(identity.serialNumber, "SERIAL123");
+  assert.equal(fake.getMaxActive(), 1);
+  assert.equal(fake.notifications.size, 4);
+  const context = client.getControlServices();
+  assert.equal(context.queue, client.queue);
+  assert.equal(context.generation, 42);
+  assert.equal(context.generation, client.generation);
+  const queue = client.queue;
+  await client.disconnect();
+  assert.equal(queue.state, "invalidated");
+  assert.equal(client.connected, false);
+});
+
+test("unexpected disconnect invalidates old callbacks and cannot disconnect a new generation", async t => {
+  const fake = createFakeDevice();
+  installNavigator(t, fake.device);
+  let disconnects = 0;
+  let statusUpdates = 0;
+  const client = new VolcanoReadonlyClient({
+    onDisconnect: () => { disconnects += 1; },
+    onStatus: () => { statusUpdates += 1; }
+  });
+  await client.connect();
+  const oldGeneration = client.generation;
+  const oldQueue = client.queue;
+  fake.device.emitDisconnect();
+
+  assert.equal(disconnects, 1);
+  assert.equal(oldQueue.state, "invalidated");
+  const updatesAfterDisconnect = statusUpdates;
+  fake.emit(VOLCANO_UUIDS.prjstat1, uint16(1));
+  assert.equal(statusUpdates, updatesAfterDisconnect);
+
+  await client.connect();
+  client.handleGattDisconnect(oldGeneration);
+  assert.equal(disconnects, 1);
+  assert.equal(client.connected, true);
+  await client.disconnect();
+});
+
+test("identity read failures are not swallowed", async t => {
+  const fake = createFakeDevice({ failRead: VOLCANO_UUIDS.serialNumber });
+  installNavigator(t, fake.device);
+  const client = new VolcanoReadonlyClient();
+  await assert.rejects(client.connect(), /identity exploded/);
+  assert.equal(client.connected, false);
+  assert.equal(fake.getMaxActive(), 1);
 });

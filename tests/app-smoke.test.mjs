@@ -100,4 +100,21 @@ test("all application views render with browser APIs mocked", async () => {
     await flush();
     assert.match(dom.elements.get("main-content").innerHTML, new RegExp(expected));
   }
+
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "navigate", view: "device" } }) } });
+  await flush();
+  assert.match(dom.elements.get("main-content").innerHTML, /Connection health/);
+  assert.match(dom.elements.get("main-content").innerHTML, /BLE diagnostics/);
+
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "export-diagnostics" } }) } });
+  await flush();
+  assert.match(dom.elements.get("main-content").innerHTML, /diagnostic-report/);
+  assert.match(dom.elements.get("main-content").innerHTML, /schemaVersion/);
+
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "clear-diagnostics" } }) } });
+  await flush();
+  assert.match(dom.elements.get("main-content").innerHTML, /Confirm clear/);
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "confirm-clear-diagnostics" } }) } });
+  await flush();
+  assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /diagnostic-report/);
 });

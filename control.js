@@ -1,4 +1,5 @@
 import { decodePrjstat1, decodePrjstat2, decodeTemperature } from "./ble-codec.js";
+import { BleOperationQueue } from "./ble-queue.js";
 import { VOLCANO_UUIDS } from "./volcano-ble.js";
 
 export function encodeTargetTemperature(temperatureC) {
@@ -32,76 +33,124 @@ export class VolcanoControl {
   constructor({
     controlService,
     statusService,
+    queue = null,
+    generation = 1,
+    diagnostics = null,
     timeoutMs = 5000,
     confirmTimeoutMs = 2000,
     confirmPollMs = 100,
     now = () => performance.now(),
+    wallNow = () => Date.now(),
     timers = globalThis
   }) {
+    this.controlService = controlService;
+    this.statusService = statusService;
+    this.generation = generation;
+    this.diagnostics = diagnostics;
     this.timeoutMs = timeoutMs;
     this.confirmTimeoutMs = confirmTimeoutMs;
     this.confirmPollMs = confirmPollMs;
     this.now = now;
+    this.wallNow = wallNow;
     this.timers = timers;
-    this.tail = Promise.resolve();
-    this.ready = this.initialize(controlService, statusService);
+    this.queue = queue ?? new BleOperationQueue({
+      generation,
+      diagnostics,
+      now,
+      timers,
+      defaultTimeoutMs: timeoutMs
+    });
+    this.ready = null;
+  }
+
+  getReady() {
+    if (!this.ready) {
+      this.ready = this.queue.run("initialize", () => this.initialize(this.controlService, this.statusService), {
+        timeoutMs: this.timeoutMs
+      });
+      this.ready.catch(() => {});
+    }
+    return this.ready;
   }
 
   async initialize(controlService, statusService) {
-    const [target, heaterOn, heaterOff, pumpOn, pumpOff, currentTemperature, prjstat1, prjstat2] = await Promise.all([
-      controlService.getCharacteristic(VOLCANO_UUIDS.targetTemperature),
-      controlService.getCharacteristic(VOLCANO_UUIDS.heaterOn),
-      controlService.getCharacteristic(VOLCANO_UUIDS.heaterOff),
-      controlService.getCharacteristic(VOLCANO_UUIDS.pumpOn),
-      controlService.getCharacteristic(VOLCANO_UUIDS.pumpOff),
-      controlService.getCharacteristic(VOLCANO_UUIDS.currentTemperature),
-      statusService.getCharacteristic(VOLCANO_UUIDS.prjstat1),
-      statusService.getCharacteristic(VOLCANO_UUIDS.prjstat2)
-    ]);
+    const target = await controlService.getCharacteristic(VOLCANO_UUIDS.targetTemperature);
+    const heaterOn = await controlService.getCharacteristic(VOLCANO_UUIDS.heaterOn);
+    const heaterOff = await controlService.getCharacteristic(VOLCANO_UUIDS.heaterOff);
+    const pumpOn = await controlService.getCharacteristic(VOLCANO_UUIDS.pumpOn);
+    const pumpOff = await controlService.getCharacteristic(VOLCANO_UUIDS.pumpOff);
+    const currentTemperature = await controlService.getCharacteristic(VOLCANO_UUIDS.currentTemperature);
+    const prjstat1 = await statusService.getCharacteristic(VOLCANO_UUIDS.prjstat1);
+    const prjstat2 = await statusService.getCharacteristic(VOLCANO_UUIDS.prjstat2);
     return { target, heaterOn, heaterOff, pumpOn, pumpOff, currentTemperature, prjstat1, prjstat2 };
   }
 
-  enqueue(operation) {
-    const actual = this.tail.then(async () => operation(await this.ready));
-    this.tail = actual.catch(() => {});
-    let timer;
-    const timeout = new Promise((_, reject) => {
-      timer = this.timers.setTimeout(() => reject(new Error("BLE command timed out.")), this.timeoutMs);
+  async enqueue(stage, operation, { kind = "routine", allowWhenUncertain = false } = {}) {
+    const characteristics = await this.getReady();
+    return this.queue.run(stage, () => operation(characteristics), {
+      timeoutMs: this.timeoutMs,
+      kind,
+      allowWhenUncertain
     });
-    return Promise.race([actual, timeout]).finally(() => this.timers.clearTimeout(timer));
   }
 
   async readCharacteristics(characteristics) {
-    const [prjstat1Value, prjstat2Value, currentValue, targetValue] = await Promise.all([
-      characteristics.prjstat1.readValue(),
-      characteristics.prjstat2.readValue(),
-      characteristics.currentTemperature.readValue(),
-      characteristics.target.readValue()
-    ]);
+    const prjstat1Value = await characteristics.prjstat1.readValue();
+    const prjstat2Value = await characteristics.prjstat2.readValue();
+    const currentValue = await characteristics.currentTemperature.readValue();
+    const targetValue = await characteristics.target.readValue();
     return {
       prjstat1: decodePrjstat1(prjstat1Value),
       prjstat2: decodePrjstat2(prjstat2Value),
       currentTemperature: decodeTemperature(currentValue),
-      targetTemperature: decodeTemperature(targetValue)
+      targetTemperature: decodeTemperature(targetValue),
+      capturedAt: this.wallNow(),
+      complete: true
     };
   }
 
-  async confirm(characteristics, predicate, message) {
+  recordConfirmation(stage, outcome, startedAt, error = null) {
+    try {
+      this.diagnostics?.record?.({
+        generation: this.generation,
+        stage,
+        operation: "confirmation",
+        outcome,
+        queueWaitMs: null,
+        executionMs: Math.max(0, this.now() - startedAt),
+        errorName: error?.browserName ?? error?.name ?? null,
+        errorMessage: error?.browserMessage ?? error?.message ?? null,
+        errorCode: error?.browserCode ?? error?.code ?? null
+      });
+    } catch {}
+  }
+
+  async confirm(characteristics, predicate, message, stage) {
     const startedAt = this.now();
-    while (true) {
-      const status = await this.readCharacteristics(characteristics);
-      if (predicate(status)) {
-        return status;
+    this.recordConfirmation(stage, "started", startedAt);
+    try {
+      while (true) {
+        const status = await this.readCharacteristics(characteristics);
+        if (predicate(status)) {
+          this.recordConfirmation(stage, "success", startedAt);
+          return status;
+        }
+        if (this.now() - startedAt >= this.confirmTimeoutMs) {
+          throw new Error(message);
+        }
+        await new Promise(resolve => this.timers.setTimeout(resolve, this.confirmPollMs));
       }
-      if (this.now() - startedAt >= this.confirmTimeoutMs) {
-        throw new Error(message);
-      }
-      await new Promise(resolve => this.timers.setTimeout(resolve, this.confirmPollMs));
+    } catch (error) {
+      this.recordConfirmation(stage, "error", startedAt, error);
+      throw error;
     }
   }
 
-  async readStatus() {
-    return this.enqueue(characteristics => this.readCharacteristics(characteristics));
+  async readStatus({ recovery = false } = {}) {
+    return this.enqueue("status.read", characteristics => this.readCharacteristics(characteristics), {
+      kind: recovery ? "recovery-read" : "routine",
+      allowWhenUncertain: recovery
+    });
   }
 
   async assertSafeToStart() {
@@ -112,49 +161,53 @@ export class VolcanoControl {
 
   async setTargetTemperature(temperatureC) {
     const encoded = encodeTargetTemperature(temperatureC);
-    return this.enqueue(async characteristics => {
+    return this.enqueue("target.write", async characteristics => {
       await characteristics.target.writeValue(encoded);
       return this.confirm(
         characteristics,
         status => status.targetTemperature !== null && Math.abs(status.targetTemperature - temperatureC) <= 0.11,
-        "Target temperature write was not confirmed."
+        "Target temperature write was not confirmed.",
+        "target.confirm"
       );
     });
   }
 
   async setHeater(enabled) {
-    return this.enqueue(async characteristics => {
+    return this.enqueue("heater.write", async characteristics => {
       const characteristic = enabled ? characteristics.heaterOn : characteristics.heaterOff;
       await characteristic.writeValue(new Uint8Array([enabled ? 1 : 0]));
       return this.confirm(
         characteristics,
         status => status.prjstat1.heaterRequested === enabled,
-        "Heater state write was not confirmed."
+        "Heater state write was not confirmed.",
+        "heater.confirm"
       );
     });
   }
 
   async setPump(enabled) {
-    return this.enqueue(async characteristics => {
+    return this.enqueue("pump.write", async characteristics => {
       const characteristic = enabled ? characteristics.pumpOn : characteristics.pumpOff;
       await characteristic.writeValue(new Uint8Array([enabled ? 1 : 0]));
       return this.confirm(
         characteristics,
         status => status.prjstat1.pumpRequested === enabled,
-        "Pump state write was not confirmed."
+        "Pump state write was not confirmed.",
+        "pump.confirm"
       );
     });
   }
 
   async stop() {
-    return this.enqueue(async characteristics => {
+    return this.enqueue("stop", async characteristics => {
       await characteristics.pumpOff.writeValue(new Uint8Array([0]));
       await characteristics.heaterOff.writeValue(new Uint8Array([0]));
       return this.confirm(
         characteristics,
         status => !status.prjstat1.pumpRequested && !status.prjstat1.heaterRequested,
-        "Stop was not confirmed; verify the Volcano physically."
+        "Stop was not confirmed; verify the Volcano physically.",
+        "stop.confirm"
       );
-    });
+    }, { kind: "safe-stop", allowWhenUncertain: true });
   }
 }

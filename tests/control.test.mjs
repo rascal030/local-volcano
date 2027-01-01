@@ -17,7 +17,7 @@ function temperature(value) {
   return uint16(Math.round(value * 10));
 }
 
-function createHarness({ timeoutMs = 100, confirmTimeoutMs = 20, deferWrite = null, confirmWrites = true, initiallyActive = false } = {}) {
+function createHarness({ timeoutMs = 100, confirmTimeoutMs = 20, deferWrite = null, confirmWrites = true, initiallyActive = false, failRead = null, diagnostics = null } = {}) {
   const state = {
     target: 180,
     current: 180,
@@ -28,6 +28,9 @@ function createHarness({ timeoutMs = 100, confirmTimeoutMs = 20, deferWrite = nu
   };
   const writes = [];
   let releaseWrite;
+  let failedRead = failRead;
+  let activeReads = 0;
+  let maxActiveReads = 0;
   const writeGate = new Promise(resolve => { releaseWrite = resolve; });
 
   function characteristic(name) {
@@ -54,18 +57,26 @@ function createHarness({ timeoutMs = 100, confirmTimeoutMs = 20, deferWrite = nu
         }
       },
       async readValue() {
-        if (name === "target") return temperature(state.target);
-        if (name === "current") return temperature(state.current);
-        if (name === "prjstat1") {
-          const raw = (state.heater ? 0x0021 : 0) |
-            (state.pump ? 0x3000 : 0) |
-            (state.fault ? 0x0010 : 0);
-          return uint16(raw);
+        activeReads += 1;
+        maxActiveReads = Math.max(maxActiveReads, activeReads);
+        await new Promise(resolve => setTimeout(resolve, 1));
+        try {
+          if (name === failedRead) throw new Error(`Read failed: ${name}`);
+          if (name === "target") return temperature(state.target);
+          if (name === "current") return temperature(state.current);
+          if (name === "prjstat1") {
+            const raw = (state.heater ? 0x0021 : 0) |
+              (state.pump ? 0x3000 : 0) |
+              (state.fault ? 0x0010 : 0);
+            return uint16(raw);
+          }
+          if (name === "prjstat2") {
+            return uint16((state.serviceMode ? 0x0040 : 0) | (state.fault ? 0x0001 : 0));
+          }
+          throw new Error(`Unexpected read ${name}`);
+        } finally {
+          activeReads -= 1;
         }
-        if (name === "prjstat2") {
-          return uint16((state.serviceMode ? 0x0040 : 0) | (state.fault ? 0x0001 : 0));
-        }
-        throw new Error(`Unexpected read ${name}`);
       }
     };
   }
@@ -86,9 +97,17 @@ function createHarness({ timeoutMs = 100, confirmTimeoutMs = 20, deferWrite = nu
     statusService: service,
     timeoutMs,
     confirmTimeoutMs,
+    diagnostics,
     confirmPollMs: 1
   });
-  return { control, state, writes, releaseWrite };
+  return {
+    control,
+    state,
+    writes,
+    releaseWrite,
+    getMaxActiveReads: () => maxActiveReads,
+    clearFailRead: () => { failedRead = null; }
+  };
 }
 
 test("target temperature uses a four-byte little-endian value", () => {
@@ -112,6 +131,17 @@ test("commands use dedicated characteristics and stop is pump then heater", asyn
   assert.equal(harness.state.pump, false);
 });
 
+test("confirmation stages are recorded without raw status payloads", async () => {
+  const events = [];
+  const harness = createHarness({ diagnostics: { record: event => events.push(event) } });
+  await harness.control.setTargetTemperature(190);
+  const confirmation = events.find(event => event.stage === "target.confirm" && event.outcome === "success");
+  assert.equal(confirmation.operation, "confirmation");
+  assert.equal(typeof confirmation.executionMs, "number");
+  assert.equal("prjstat1" in confirmation, false);
+  assert.equal("currentTemperature" in confirmation, false);
+});
+
 test("commands are serialized", async () => {
   const harness = createHarness({ deferWrite: "pumpOn" });
   const pump = harness.control.setPump(true);
@@ -127,6 +157,50 @@ test("commands are serialized", async () => {
 test("command timeout is surfaced", async () => {
   const harness = createHarness({ timeoutMs: 5, deferWrite: "pumpOn" });
   await assert.rejects(harness.control.setPump(true), /timed out/);
+  harness.releaseWrite();
+  await harness.control.queue.tail;
+});
+
+test("timed-out routine work never executes later and status reads stay serialized", async () => {
+  const harness = createHarness({ timeoutMs: 30, deferWrite: "target" });
+  const first = harness.control.setTargetTemperature(180);
+  const second = harness.control.setHeater(true);
+  const firstOutcome = first.then(() => "resolved", error => error.code);
+  const secondOutcome = second.then(() => "resolved", error => error.code);
+
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(await firstOutcome, "timeout");
+  assert.equal(await secondOutcome, "connection_uncertain");
+  harness.releaseWrite();
+  await harness.control.queue.tail;
+  assert.deepEqual(harness.writes, ["target"]);
+  assert.equal(harness.state.heater, false);
+  assert.equal(harness.getMaxActiveReads(), 1);
+});
+
+test("partial status failure is not published and recovery read remains generation-scoped", async () => {
+  const harness = createHarness({ failRead: "prjstat2" });
+  await assert.rejects(harness.control.readStatus(), /Read failed: prjstat2/);
+  assert.equal(harness.control.queue.state, "uncertain");
+  assert.equal(harness.getMaxActiveReads(), 1);
+
+  harness.clearFailRead();
+  const status = await harness.control.readStatus({ recovery: true });
+  assert.equal(status.complete, true);
+  assert.equal(typeof status.capturedAt, "number");
+  assert.equal(harness.control.queue.state, "uncertain");
+});
+
+test("safe stop remains available after a transport failure", async () => {
+  const harness = createHarness({ failRead: "prjstat1", initiallyActive: true });
+  await assert.rejects(harness.control.readStatus(), /Read failed: prjstat1/);
+  harness.clearFailRead();
+  const status = await harness.control.stop();
+  assert.equal(status.prjstat1.heaterRequested, false);
+  assert.equal(status.prjstat1.pumpRequested, false);
+  assert.equal(harness.state.heater, false);
+  assert.equal(harness.state.pump, false);
+  assert.deepEqual(harness.writes, ["pumpOff", "heaterOff"]);
 });
 
 test("unconfirmed stop is surfaced", async () => {
