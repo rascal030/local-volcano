@@ -1,0 +1,10 @@
+{
+  "name": "volcano-walking-skeleton",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node --check app.js && node --check model.js && node --check store.js && node --check ble-codec.js && node --check volcano-ble.js",
+    "test": "node --test tests/*.test.mjs"
+  }
+}

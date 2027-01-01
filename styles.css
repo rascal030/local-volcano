@@ -1,0 +1,158 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  background: #111827;
+  color: #e5e7eb;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  width: min(70rem, 100%);
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+section {
+  margin: 1rem 0;
+  padding: 1rem;
+  border: 1px solid #374151;
+  border-radius: 0.75rem;
+  background: #1f2937;
+}
+
+h1,
+h2 {
+  line-height: 1.2;
+}
+
+h2 {
+  margin-top: 0;
+  font-size: 1.2rem;
+}
+
+button,
+.file-button,
+input {
+  min-height: 2.75rem;
+  border: 1px solid #6b7280;
+  border-radius: 0.5rem;
+  padding: 0.55rem 0.75rem;
+  font: inherit;
+}
+
+button,
+.file-button {
+  cursor: pointer;
+  background: #374151;
+  color: inherit;
+}
+
+button:hover,
+.file-button:hover {
+  background: #4b5563;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+input {
+  width: 100%;
+  background: #111827;
+  color: inherit;
+}
+
+.file-button input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 0.75rem 0;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.75rem;
+}
+
+.form-grid label {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 0.5rem;
+  border-bottom: 1px solid #374151;
+  text-align: left;
+  vertical-align: middle;
+}
+
+td input {
+  min-width: 7rem;
+}
+
+.device-grid {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) minmax(10rem, 2fr);
+  gap: 0.35rem 1rem;
+}
+
+.device-grid dt {
+  color: #9ca3af;
+}
+
+.device-grid dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.warning {
+  padding: 0.75rem;
+  border-left: 0.25rem solid #f59e0b;
+  background: #451a03;
+}
+
+.error {
+  color: #fca5a5;
+}
+
+[role="status"] {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 36rem) {
+  .device-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .device-grid dd {
+    margin-bottom: 0.5rem;
+  }
+}
