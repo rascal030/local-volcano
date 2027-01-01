@@ -51,4 +51,5 @@ test("unconfirmed stop prevents a calibration result", async () => {
   control.failStop = true;
   await assert.rejects(session.markFull(), /not saved/);
   assert.equal(session.state, "unknown");
+  assert.throws(() => session.start(180), /unknown/);
 });

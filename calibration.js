@@ -72,6 +72,9 @@ export class CalibrationSession {
     if (this.active || this.state === "stopping") {
       throw new Error("Calibration is already active.");
     }
+    if (this.state === "unknown") {
+      throw new Error("Device state is unknown. Reconnect before calibrating.");
+    }
     if (typeof referenceTemperatureC !== "number" || referenceTemperatureC < 40 || referenceTemperatureC > 230) {
       throw new Error("Reference temperature must be between 40 and 230 °C.");
     }

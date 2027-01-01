@@ -218,7 +218,7 @@ function renderCalibrateView() {
       <p class="muted">Updated ${escapeHtml(formatDate(profile.updatedAt ?? profile.createdAt))}</p>
       <div class="button-row"><button class="button button-secondary" data-action="select-profile" data-id="${escapeHtml(profile.id)}" type="button">Use profile</button><button class="button button-secondary" data-action="recalibrate-profile" data-id="${escapeHtml(profile.id)}" type="button">Recalibrate</button></div>
     </article>`).join("")}</div>
-    ${!snapshot?.active && !state.pendingCalibration ? `<section class="card">
+    ${!snapshot?.active && !["stopping", "unknown"].includes(snapshot?.state) && !state.pendingCalibration ? `<section class="card">
       <div class="card-header"><div><h2>${draft?.id ? "Recalibrate balloon" : "New balloon profile"}</h2><p class="muted">The profile is saved only after a confirmed measurement and stop.</p></div></div>
       <form id="calibration-form" class="form-grid">
         <label class="field field-full">Balloon name<input class="input" name="name" required maxlength="80" value="${escapeHtml(draft?.name ?? "")}" placeholder="e.g. 5 L easy valve"></label>
@@ -338,6 +338,9 @@ async function stopActiveSessions() {
   }
   if (state.calibrationSession && !["idle", "complete", "aborted"].includes(state.calibrationSession.state)) {
     await state.calibrationSession.cancel();
+  }
+  if (state.runner?.state === "unknown" || state.calibrationSession?.state === "unknown") {
+    throw new Error("Stop was not confirmed. Verify the Volcano physically before disconnecting or starting again.");
   }
 }
 
