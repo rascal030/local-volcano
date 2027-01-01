@@ -21,9 +21,24 @@ export const VOLCANO_UUIDS = Object.freeze({
   prjstat2: uuid("1010000d")
 });
 
-export function createVolcanoDeviceRequestOptions() {
+export function createVolcanoDeviceRequestOptions(browserNavigator) {
+  const userAgent = browserNavigator.userAgent ?? "";
+  const isIOS = /iPhone|iPad|iPod|WebBLE\/1/.test(userAgent) ||
+    (browserNavigator.platform === "MacIntel" && browserNavigator.maxTouchPoints > 1);
+
+  if (isIOS) {
+    return {
+      filters: [{ namePrefix: "S&B" }],
+      acceptAllDevices: false
+    };
+  }
+
   return {
-    acceptAllDevices: true,
+    filters: [
+      { services: [VOLCANO_UUIDS.controlService] },
+      { namePrefix: "S&B VOLCANO H" },
+      { namePrefix: "VOLCANO H" }
+    ],
     optionalServices: [VOLCANO_UUIDS.controlService, VOLCANO_UUIDS.statusService]
   };
 }
@@ -53,7 +68,7 @@ export class VolcanoReadonlyClient {
       return;
     }
 
-    const device = await navigator.bluetooth.requestDevice(createVolcanoDeviceRequestOptions());
+    const device = await navigator.bluetooth.requestDevice(createVolcanoDeviceRequestOptions(navigator));
 
     this.device = device;
     device.addEventListener("gattserverdisconnected", this.handleGattDisconnect);
