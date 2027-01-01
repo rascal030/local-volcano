@@ -147,9 +147,9 @@ export function calculatePresetSchedule(preset, fullFillMs) {
 }
 
 export class GitPresetSource {
-  constructor({ url = "./presets.json", fetchImpl = globalThis.fetch } = {}) {
+  constructor({ url = "./presets.json", fetchImpl } = {}) {
     this.url = url;
-    this.fetchImpl = fetchImpl;
+    this.fetchImpl = fetchImpl ?? globalThis.fetch.bind(globalThis);
   }
 
   async list() {

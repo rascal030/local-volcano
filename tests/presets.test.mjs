@@ -53,6 +53,21 @@ test("Git source downloads and validates the bootstrap catalog", async () => {
   assert.equal(requests[0].options.cache, "no-cache");
 });
 
+test("default Git fetch preserves the browser global receiver", async () => {
+  const catalog = await bootstrapCatalog();
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async function () {
+      assert.equal(this, globalThis);
+      return { ok: true, json: async () => catalog };
+    };
+    const source = new GitPresetSource();
+    assert.deepEqual(await source.list(), normalizePresetCatalog(catalog));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("preset source can later switch from bootstrap to local without changing consumers", async () => {
   const catalog = await bootstrapCatalog();
   const bootstrapSource = new GitPresetSource({ fetchImpl: async () => ({ ok: true, json: async () => catalog }) });
