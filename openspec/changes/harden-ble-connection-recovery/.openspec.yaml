@@ -1,0 +1,5 @@
+schema: spec-driven
+created: 2027-01-01
+goal: Eliminate late actuator commands and ambiguous UI state during BLE
+  timeouts or disconnects, with sanitized diagnostics for supervised iPhone
+  diagnosis.

@@ -72,7 +72,12 @@ The suite covers preset privacy validation, schedule rounding, automatic calibra
 
 ## OpenSpec backlog
 
-The active [estimated fill visualization proposal](openspec/changes/add-estimated-fill-visualization/proposal.md) contains the reviewed scope, delta specs, design, deferred backlog, and [implementation tasks](openspec/changes/add-estimated-fill-visualization/tasks.md). These artifacts are planning only; implementation starts after plan approval.
+Active planning changes, in recommended implementation order:
+
+1. [BLE connection recovery](openspec/changes/harden-ble-connection-recovery/proposal.md) — serialized GATT work, late-timeout prevention, truthful connection state, safe recovery, and [sanitized diagnostics](openspec/changes/harden-ble-connection-recovery/tasks.md).
+2. [Estimated fill visualization](openspec/changes/add-estimated-fill-visualization/proposal.md) — target-fill animation, program-step progress, optional estimated liters, and [implementation tasks](openspec/changes/add-estimated-fill-visualization/tasks.md).
+
+These artifacts are planning only; implementation starts after plan approval. Connection recovery comes first because animation and estimates are misleading when device state is uncertain.
 
 ```sh
 OPENSPEC_TELEMETRY=0 npx --yes @fission-ai/openspec validate --strict --all
