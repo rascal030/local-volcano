@@ -21,6 +21,13 @@ export const VOLCANO_UUIDS = Object.freeze({
   prjstat2: uuid("1010000d")
 });
 
+export function createVolcanoDeviceRequestOptions() {
+  return {
+    acceptAllDevices: true,
+    optionalServices: [VOLCANO_UUIDS.controlService, VOLCANO_UUIDS.statusService]
+  };
+}
+
 export class VolcanoReadonlyClient {
   constructor({ onIdentity, onTemperature, onTargetTemperature, onStatus, onDisconnect } = {}) {
     this.onIdentity = onIdentity;
@@ -46,14 +53,7 @@ export class VolcanoReadonlyClient {
       return;
     }
 
-    const device = await navigator.bluetooth.requestDevice({
-      filters: [
-        { services: [VOLCANO_UUIDS.controlService] },
-        { namePrefix: "S&B VOLCANO H" },
-        { namePrefix: "VOLCANO H" }
-      ],
-      optionalServices: [VOLCANO_UUIDS.controlService, VOLCANO_UUIDS.statusService]
-    });
+    const device = await navigator.bluetooth.requestDevice(createVolcanoDeviceRequestOptions());
 
     this.device = device;
     device.addEventListener("gattserverdisconnected", this.handleGattDisconnect);
