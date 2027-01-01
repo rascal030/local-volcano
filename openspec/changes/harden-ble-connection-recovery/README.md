@@ -2,7 +2,7 @@
 
 Serialize GATT work, prevent late timed-out commands, and make iPhone connection loss and recovery state explicit.
 
-**Status:** Proposed; no application implementation has started. Recommended before the fill visualization because progress UI depends on trustworthy state.
+**Status:** Implemented with automated regression and mocked recovery coverage. Physical iPhone/Bluefy acceptance remains outstanding and is not inferred from CI. Recommended before the fill visualization because progress UI depends on trustworthy state.
 
 ## Review order
 

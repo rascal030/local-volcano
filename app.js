@@ -1,5 +1,7 @@
 import { CalibrationSession } from "./calibration.js";
 import { CalibrationRepository } from "./calibration-store.js";
+import { BleDiagnostics } from "./ble-diagnostics.js";
+import { createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "./connection-health.js";
 import { VolcanoControl } from "./control.js";
 import { PresetRunner } from "./execution.js";
 import { GitPresetSource, calculatePresetSchedule } from "./presets.js";
@@ -22,12 +24,27 @@ const state = {
   pendingCalibration: null,
   connected: false,
   connecting: false,
+  connectionAttemptCounter: 0,
+  activeAttemptId: null,
+  connectionHealth: createConnectionHealth(),
+  lastConfirmedSession: null,
+  diagnostics: null,
+  diagnosticReport: null,
+  confirmClearDiagnostics: false,
+  diagnosticsError: null,
   identity: {},
   live: { currentTemperature: null, targetTemperature: null, status: null },
   message: "Loading local workspace…",
   error: null,
   toastTimer: null
 };
+
+state.diagnostics = new BleDiagnostics({
+  redactions: () => [
+    state.identity.serialNumber,
+    ...state.calibrationState.profiles.map(profile => profile.name)
+  ].filter(Boolean)
+});
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, character => ({
@@ -58,6 +75,42 @@ function formatTemperature(value) {
 function formatDate(value) {
   if (!value) return "—";
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+}
+
+function formatTimestamp(value) {
+  return value === null || value === undefined ? "—" : formatDate(new Date(value).toISOString());
+}
+
+function dispatchHealth(event) {
+  const previous = state.connectionHealth;
+  state.connectionHealth = reduceConnectionHealth(previous, event);
+  return previous !== state.connectionHealth;
+}
+
+function healthLabel() {
+  return {
+    connecting: "Connecting…",
+    healthy: "Volcano connected",
+    uncertain: "Connection uncertain",
+    disconnected: "Disconnected"
+  }[state.connectionHealth.status];
+}
+
+function activeActuators(status) {
+  return Boolean(status?.prjstat1 && (status.prjstat1.heaterRequested || status.prjstat1.pumpRequested || status.prjstat1.pumpEnabled));
+}
+
+function hasFreshCompleteStatus() {
+  return isHealthyForStart(state.connectionHealth) && state.live.status?.complete === true;
+}
+
+async function flushDiagnostics() {
+  try {
+    await state.diagnostics.flush();
+    state.diagnosticsError = null;
+  } catch (error) {
+    state.diagnosticsError = error instanceof Error ? error.message : String(error);
+  }
 }
 
 function hexStatus(status) {
@@ -92,31 +145,49 @@ function showToast(message) {
 }
 
 function handleError(error) {
-  state.error = error instanceof Error ? error.message : String(error);
+  const message = error instanceof Error ? error.message : String(error);
+  if (state.activeAttemptId !== null && /BLE|Bluetooth|GATT|timed out|not confirmed|connection/i.test(message)) {
+    dispatchHealth({ type: "command-failure", attemptId: state.activeAttemptId, error: message });
+    state.diagnostics.record({
+      stage: "app.error",
+      operation: "routine",
+      outcome: "error",
+      visibility: document.hidden ? "hidden" : "visible",
+      errorName: error?.name ?? "Error",
+      errorMessage: message,
+      errorCode: error?.code ?? null
+    });
+    flushDiagnostics();
+  }
+  state.error = message;
   render();
   showToast(state.error);
 }
 
 function renderHeader() {
+  const health = state.connectionHealth;
   const pill = byId("connection-pill");
-  pill.classList.toggle("connected", state.connected);
-  byId("connection-label").textContent = state.connected ? "Volcano connected" : "Disconnected";
+  pill.classList.toggle("connected", health.status === "healthy");
+  pill.classList.toggle("warning", health.status === "uncertain");
+  byId("connection-label").textContent = healthLabel();
   const connectButton = byId("connect-button");
   connectButton.textContent = state.connecting ? "Wait…" : state.connected ? "Disconnect" : "Connect";
   connectButton.disabled = state.connecting;
   const globalStop = byId("global-stop-button");
   const stopping = state.runner?.state === "stopping" || state.calibrationSession?.state === "stopping";
   const activeStop = state.runner?.active || state.calibrationSession?.active;
-  const needsStop = activeStop || stopping || state.runner?.state === "unknown" || state.calibrationSession?.state === "unknown";
+  const deviceActive = activeActuators(state.live.status) || activeActuators(state.lastConfirmedSession?.live?.status);
+  const needsStop = activeStop || stopping || deviceActive || health.status === "uncertain" || Boolean(state.lastConfirmedSession) || state.runner?.state === "unknown" || state.calibrationSession?.state === "unknown";
   globalStop.hidden = !needsStop;
-  globalStop.disabled = stopping;
-  globalStop.textContent = stopping ? "Stopping…" : "Stop";
+  globalStop.disabled = stopping || state.connecting;
+  globalStop.textContent = stopping ? "Stopping…" : state.control ? "Stop" : "Recovery";
   document.querySelectorAll("[data-action='navigate']").forEach(button => {
     button.classList.toggle("active", button.dataset.view === state.view);
   });
   const banner = byId("global-message");
   banner.textContent = state.error ?? state.message;
   banner.classList.toggle("error", Boolean(state.error));
+  banner.classList.toggle("warning", !state.error && health.status === "uncertain");
   banner.classList.toggle("success", !state.error && state.message.includes("saved"));
 }
 
@@ -145,13 +216,25 @@ function renderRunProgress(snapshot) {
     <div class="button-row"><button class="button button-stop" data-action="stop-run" type="button">Stop heater &amp; pump</button></div>`;
 }
 
+function renderRecoveryContext() {
+  const health = state.connectionHealth;
+  if (health.status === "healthy" && !state.lastConfirmedSession) return "";
+  const session = state.lastConfirmedSession;
+  const snapshot = session?.runner ?? session?.calibration;
+  const message = snapshot
+    ? `Last confirmed ${snapshot.state} at ${formatTimestamp(session.capturedAt)}. Current device state is unknown; progress and temperatures are stale. Verify the heater and pump physically.`
+    : health.error ?? "Connection is not healthy. Refresh the status or reconnect before starting.";
+  return `<p class="callout callout-warning" id="recovery-context">${escapeHtml(message)}</p>`;
+}
+
 function renderRunView() {
   const preset = selectedPreset();
   const profile = activeProfile();
   const schedule = currentSchedule();
   const snapshot = state.runnerSnapshot;
-  const canStart = state.connected && state.control && preset && profile && schedule && !snapshot?.active && !["stopping", "unknown"].includes(snapshot?.state) && !state.calibrationSession?.active && !state.connecting;
+  const canStart = state.connected && hasFreshCompleteStatus() && state.control && preset && profile && schedule && !snapshot?.active && !["stopping", "unknown"].includes(snapshot?.state) && !state.calibrationSession?.active && !state.connecting;
   return `<div class="section-heading"><div><span class="eyebrow">Balloon workflow</span><h2>Ready when you are</h2><p>Estimated active-fill time; heat-up transitions are excluded.</p></div><span class="badge badge-neutral">Local BLE</span></div>
+    ${renderRecoveryContext()}
     <div class="metrics-grid">
       <div class="metric"><span class="metric-label">Current temperature</span><span class="metric-value" data-live="current-temperature">${formatTemperature(state.live.currentTemperature)}</span></div>
       <div class="metric"><span class="metric-label">Target temperature</span><span class="metric-value" data-live="target-temperature">${formatTemperature(state.live.targetTemperature)}</span></div>
@@ -224,17 +307,45 @@ function renderCalibrateView() {
         <label class="field field-full">Balloon name<input class="input" name="name" required maxlength="80" value="${escapeHtml(draft?.name ?? "")}" placeholder="e.g. 5 L easy valve"></label>
         <label class="field">Nominal capacity (mL)<input class="input" name="capacity" type="number" min="1" step="1" required value="${escapeHtml(draft?.nominalCapacityMl ?? 5000)}"></label>
         <label class="field">Reference temperature (°C)<input class="input" name="referenceTemperature" type="number" min="40" max="230" step="1" required value="${escapeHtml(draft?.referenceTemperatureC ?? 180)}"></label>
-        <div class="field-full"><button class="button button-primary" type="submit" ${state.connected && state.control && !state.runner?.active ? "" : "disabled"}>Heat for calibration</button></div>
+        <div class="field-full"><button class="button button-primary" type="submit" ${state.connected && hasFreshCompleteStatus() && state.control && !state.runner?.active ? "" : "disabled"}>Heat for calibration</button></div>
       </form>
       <p class="callout">Connect the Volcano first. The app will heat to the reference temperature, wait for your fill command, then wait for “Balloon full”.</p>
     </section>` : ""}`;
 }
 
+function renderConnectionHealth() {
+  const health = state.connectionHealth;
+  return `<section class="card" id="connection-health-card">
+    <div class="card-header"><h2>Connection health</h2><span class="badge ${health.status === "healthy" ? "badge-neutral" : "badge-warning"}">${escapeHtml(healthLabel())}</span></div>
+    <p class="muted">Last fresh status: ${escapeHtml(formatTimestamp(health.lastFreshStatusAt))}<br>Last transport activity: ${escapeHtml(formatTimestamp(health.lastTransportAt))}</p>
+    ${health.error ? `<p class="callout callout-warning">${escapeHtml(health.error)}</p>` : ""}
+    ${renderRecoveryContext()}
+    <div class="button-row"><button class="button button-secondary" data-action="refresh-status" type="button" ${state.control && !state.connecting ? "" : "disabled"}>Refresh status</button></div>
+  </section>`;
+}
+
+function renderDiagnostics() {
+  return `<section class="card" id="diagnostics-card">
+    <div class="card-header"><h2>BLE diagnostics</h2><span class="badge badge-neutral">${state.diagnostics.snapshot().length} events</span></div>
+    <p class="muted">Sanitized events stay in this browser. Export is manual; nothing is uploaded automatically.</p>
+    ${state.diagnosticsError ? `<p class="callout callout-danger">Diagnostic storage: ${escapeHtml(state.diagnosticsError)}</p>` : ""}
+    <div class="button-row"><button class="button button-secondary" data-action="export-diagnostics" type="button">Copy / export report</button><button class="button button-secondary" data-action="clear-diagnostics" type="button">Clear diagnostics</button></div>
+    ${state.confirmClearDiagnostics ? `<p class="callout callout-warning">Clear all local diagnostic events?<div class="button-row"><button class="button button-danger" data-action="confirm-clear-diagnostics" type="button">Confirm clear</button><button class="button button-secondary" data-action="cancel-clear-diagnostics" type="button">Cancel</button></div></p>` : ""}
+    ${state.diagnosticReport ? `<label class="field field-full">Diagnostic report<textarea class="input diagnostic-report" id="diagnostic-report" readonly rows="12">${escapeHtml(state.diagnosticReport)}</textarea></label>` : ""}
+  </section>`;
+}
+
 function renderDeviceView() {
   const status = state.live.status;
-  const fault = status && (status.prjstat1.heaterFault || status.prjstat1.commonFault || status.prjstat1.pumpFault || status.prjstat2?.fault);
+  const fault = Boolean(status?.prjstat1 && (status.prjstat1.heaterFault || status.prjstat1.commonFault || status.prjstat1.pumpFault || status.prjstat2?.fault));
+  const statusSource = state.connectionHealth.status !== "healthy"
+    ? "Last-known values; connection is not healthy"
+    : status?.complete
+      ? "Complete polled status"
+      : status ? "Notification or last-known values; not a complete fresh status" : "No status received";
   return `<div class="section-heading"><div><span class="eyebrow">Direct connection</span><h2>Device &amp; privacy</h2><p>Identity and status are read locally over Bluetooth Low Energy.</p></div><span class="badge ${fault ? "badge-warning" : "badge-neutral"}">${fault ? "Fault indicated" : "No fault indicated"}</span></div>
     <section class="card"><div class="card-header"><h2>Volcano Hybrid</h2><button class="button button-secondary button-compact" data-action="toggle-connection" type="button">${state.connected ? "Disconnect" : "Connect"}</button></div>
+      <p class="muted">Status source: ${escapeHtml(statusSource)}</p>
       <dl class="device-list">
         <dt>Model</dt><dd>${escapeHtml(state.identity.model ?? "—")}</dd>
         <dt>Serial</dt><dd>${escapeHtml(state.identity.serialNumber ?? "—")}</dd>
@@ -242,13 +353,15 @@ function renderDeviceView() {
         <dt>BLE firmware</dt><dd>${escapeHtml(state.identity.bleFirmware ?? "—")}</dd>
         <dt>Current</dt><dd data-live="current-temperature">${formatTemperature(state.live.currentTemperature)}</dd>
         <dt>Target</dt><dd data-live="target-temperature">${formatTemperature(state.live.targetTemperature)}</dd>
-        <dt>Heater requested</dt><dd id="heater-requested" data-live="heater-requested">${status ? (status.prjstat1.heaterRequested ? "Yes" : "No") : "—"}</dd>
-        <dt>Pump enabled</dt><dd id="pump-enabled" data-live="pump-enabled">${status ? (status.prjstat1.pumpEnabled ? "Yes" : "No") : "—"}</dd>
+        <dt>Heater requested</dt><dd id="heater-requested" data-live="heater-requested">${status?.prjstat1 ? (status.prjstat1.heaterRequested ? "Yes" : "No") : "—"}</dd>
+        <dt>Pump enabled</dt><dd id="pump-enabled" data-live="pump-enabled">${status?.prjstat1 ? (status.prjstat1.pumpEnabled ? "Yes" : "No") : "—"}</dd>
         <dt>PRJSTAT1</dt><dd>${hexStatus(status?.prjstat1)}</dd>
         <dt>PRJSTAT2</dt><dd>${hexStatus(status?.prjstat2)}</dd>
       </dl>
     </section>
-    <section class="card"><h2>Privacy boundary</h2><p class="muted">The app downloads static code and bootstrap presets only. Calibration, selected profiles, serial number, and device status are not sent to GitHub or any analytics service. IndexedDB is specific to this browser and website origin.</p><p class="callout callout-warning">Actuator commands are sent only after you explicitly start calibration or a preset. Firmware updates and PRJSTAT writes are not implemented.</p></section>`;
+    ${renderConnectionHealth()}
+    ${renderDiagnostics()}
+    <section class="card"><h2>Privacy boundary</h2><p class="muted">The app downloads static code and bootstrap presets only. Calibration, selected profiles, serial number, device status, and diagnostics are not sent to GitHub or any analytics service. IndexedDB is specific to this browser and website origin.</p><p class="callout callout-warning">Actuator commands are sent only after you explicitly start calibration, a preset, or Stop. Firmware updates and PRJSTAT writes are not implemented.</p></section>`;
 }
 
 function render() {
@@ -272,10 +385,11 @@ function updateLiveRegions() {
   const target = state.live.targetTemperature ?? runner?.targetTemperature ?? calibration?.targetTemperature;
   document.querySelectorAll("[data-live='current-temperature']").forEach(element => { element.textContent = formatTemperature(current); });
   document.querySelectorAll("[data-live='target-temperature']").forEach(element => { element.textContent = formatTemperature(target); });
+  document.querySelectorAll("[data-live]").forEach(element => element.classList.toggle("stale", state.connectionHealth.status !== "healthy" || state.live.status?.complete === false));
   const heater = byId("heater-requested");
-  if (heater && state.live.status) heater.textContent = state.live.status.prjstat1.heaterRequested ? "Yes" : "No";
+  if (heater && state.live.status?.prjstat1) heater.textContent = state.live.status.prjstat1.heaterRequested ? "Yes" : "No";
   const pump = byId("pump-enabled");
-  if (pump && state.live.status) pump.textContent = state.live.status.prjstat1.pumpEnabled ? "Yes" : "No";
+  if (pump && state.live.status?.prjstat1) pump.textContent = state.live.status.prjstat1.pumpEnabled ? "Yes" : "No";
   const runMessage = byId("run-state-message");
   if (runMessage && runner) runMessage.textContent = runner.message;
   const progressText = byId("run-progress-text");
@@ -288,7 +402,8 @@ function updateLiveRegions() {
   if (calibrationMessage && calibration) calibrationMessage.textContent = calibration.message;
 }
 
-function handleRunnerUpdate(snapshot) {
+function handleRunnerUpdate(snapshot, attemptId) {
+  if (attemptId !== state.activeAttemptId) return;
   const previous = state.runnerSnapshot;
   state.runnerSnapshot = snapshot;
   state.live.currentTemperature = snapshot.currentTemperature;
@@ -301,7 +416,8 @@ function handleRunnerUpdate(snapshot) {
   }
 }
 
-function handleCalibrationUpdate(snapshot) {
+function handleCalibrationUpdate(snapshot, attemptId) {
+  if (attemptId !== state.activeAttemptId) return;
   const previous = state.calibrationSnapshot;
   state.calibrationSnapshot = snapshot;
   state.live.currentTemperature = snapshot.currentTemperature;
@@ -314,13 +430,50 @@ function handleCalibrationUpdate(snapshot) {
   }
 }
 
+function handleTransportActivity(attemptId) {
+  if (attemptId !== state.activeAttemptId) return;
+  dispatchHealth({ type: "transport-activity", attemptId, timestamp: Date.now() });
+}
+
+function handleHealthEvent(event, attemptId) {
+  if (attemptId !== state.activeAttemptId) return;
+  let changed = false;
+  if (event.type === "uncertain") {
+    changed = dispatchHealth({
+      type: "command-failure",
+      attemptId,
+      error: event.error?.message ?? "BLE operation failed; device state is uncertain."
+    });
+  } else if (event.type === "invalidated") {
+    changed = dispatchHealth({
+      type: "disconnect",
+      attemptId,
+      error: "Bluetooth connection was invalidated; current device state is unknown."
+    });
+  }
+  if (changed) render();
+}
+
 function refreshCalibrationState() {
   state.calibrationState = state.repository.snapshot();
 }
 
-function clearConnection() {
-  state.runner?.reset();
-  state.calibrationSession?.reset();
+function detachConnection({ preserveLastConfirmed = false } = {}) {
+  if (preserveLastConfirmed) {
+    state.lastConfirmedSession = {
+      capturedAt: new Date().toISOString(),
+      runner: state.runnerSnapshot ? structuredClone(state.runnerSnapshot) : null,
+      calibration: state.calibrationSnapshot ? structuredClone(state.calibrationSnapshot) : null,
+      live: structuredClone(state.live)
+    };
+  }
+  const runner = state.runner;
+  const calibration = state.calibrationSession;
+  state.activeAttemptId = null;
+  if (!preserveLastConfirmed) {
+    runner?.reset();
+    calibration?.reset();
+  }
   state.client = null;
   state.control = null;
   state.runner = null;
@@ -328,16 +481,48 @@ function clearConnection() {
   state.calibrationSession = null;
   state.calibrationSnapshot = null;
   state.connected = false;
+  state.connecting = false;
   state.identity = {};
-  state.live = { currentTemperature: null, targetTemperature: null, status: null };
+  if (!preserveLastConfirmed) {
+    state.live = { currentTemperature: null, targetTemperature: null, status: null };
+    state.lastConfirmedSession = null;
+  }
+}
+
+function handleUnexpectedDisconnect(attemptId) {
+  if (attemptId !== state.activeAttemptId) return;
+  const message = "Bluetooth disconnected. Last confirmed values are stale; verify the heater and pump physically.";
+  dispatchHealth({ type: "disconnect", attemptId, error: message });
+  detachConnection({ preserveLastConfirmed: true });
+  state.error = message;
+  state.message = message;
+  render();
+  flushDiagnostics();
 }
 
 async function stopActiveSessions() {
-  if (state.runner && !["idle", "complete", "stopped", "aborted"].includes(state.runner.state)) {
+  const runnerStopAttempted = Boolean(state.runner && !["idle", "complete", "stopped", "aborted"].includes(state.runner.state));
+  const calibrationStopAttempted = Boolean(state.calibrationSession && !["idle", "complete", "aborted"].includes(state.calibrationSession.state));
+  if (runnerStopAttempted) {
     await state.runner.stop();
   }
-  if (state.calibrationSession && !["idle", "complete", "aborted"].includes(state.calibrationSession.state)) {
+  if (calibrationStopAttempted) {
     await state.calibrationSession.cancel();
+  }
+  if (state.control && !runnerStopAttempted && !calibrationStopAttempted) {
+    const status = await state.control.stop();
+    state.live.status = status;
+    state.live.currentTemperature = status.currentTemperature;
+    state.live.targetTemperature = status.targetTemperature;
+    if (state.activeAttemptId !== null) {
+      dispatchHealth({ type: "fresh-status", attemptId: state.activeAttemptId, timestamp: Date.now() });
+    }
+    state.message = state.connectionHealth.tainted
+      ? "Stop was confirmed in the last read. Reconnect before starting again and verify the device physically."
+      : "Heater and pump are stopped.";
+  }
+  if (!state.control && (state.lastConfirmedSession || state.connectionHealth.tainted)) {
+    throw new Error("Bluetooth is unavailable. Verify the heater and pump physically, then reconnect for guided recovery.");
   }
   if (state.runner?.state === "unknown" || state.calibrationSession?.state === "unknown") {
     throw new Error("Stop was not confirmed. Verify the Volcano physically before disconnecting or starting again.");
@@ -346,38 +531,105 @@ async function stopActiveSessions() {
 
 async function connect() {
   if (state.connecting || state.connected) return;
+  const attemptId = ++state.connectionAttemptCounter;
+  state.activeAttemptId = attemptId;
   state.connecting = true;
   state.error = null;
   state.message = "Opening the Bluetooth device chooser…";
+  state.diagnosticReport = null;
+  dispatchHealth({ type: "connect-start", attemptId });
+  state.diagnostics.record({
+    generation: attemptId,
+    stage: "connect.request",
+    operation: "system",
+    outcome: "started",
+    visibility: document.hidden ? "hidden" : "visible"
+  });
   render();
   let client;
   try {
     client = new VolcanoReadonlyClient({
-      onIdentity: identity => { state.identity = identity; render(); },
-      onTemperature: value => { state.live.currentTemperature = value; updateLiveRegions(); },
-      onTargetTemperature: value => { state.live.targetTemperature = value; updateLiveRegions(); },
-      onStatus: status => { state.live.status = status; updateLiveRegions(); },
-      onDisconnect: () => {
-        clearConnection();
-        state.error = "Bluetooth disconnected. Verify the heater and pump physically.";
+      diagnostics: state.diagnostics,
+      initialGeneration: attemptId - 1,
+      onIdentity: identity => {
+        if (attemptId !== state.activeAttemptId) return;
+        state.identity = identity;
         render();
-      }
+      },
+      onTemperature: value => {
+        if (attemptId !== state.activeAttemptId) return;
+        state.live.currentTemperature = value;
+        handleTransportActivity(attemptId);
+        updateLiveRegions();
+      },
+      onTargetTemperature: value => {
+        if (attemptId !== state.activeAttemptId) return;
+        state.live.targetTemperature = value;
+        handleTransportActivity(attemptId);
+        updateLiveRegions();
+      },
+      onStatus: status => {
+        if (attemptId !== state.activeAttemptId) return;
+        const previous = state.live.status;
+        state.live.status = {
+          ...previous,
+          prjstat1: status.prjstat1 ?? previous?.prjstat1 ?? null,
+          prjstat2: status.prjstat2 ?? previous?.prjstat2 ?? null,
+          complete: false,
+          notificationAt: Date.now()
+        };
+        handleTransportActivity(attemptId);
+        render();
+      },
+      onHealthEvent: event => handleHealthEvent(event, attemptId),
+      onTransportActivity: () => handleTransportActivity(attemptId),
+      onDisconnect: () => handleUnexpectedDisconnect(attemptId)
     });
     state.client = client;
     await client.connect();
+    if (attemptId !== state.activeAttemptId) {
+      await client.disconnect();
+      return;
+    }
     state.control = new VolcanoControl(client.getControlServices());
-    state.runner = new PresetRunner({ control: state.control, onUpdate: handleRunnerUpdate });
+    state.runner = new PresetRunner({
+      control: state.control,
+      onUpdate: snapshot => handleRunnerUpdate(snapshot, attemptId)
+    });
     state.runnerSnapshot = state.runner.snapshot();
-    state.live.status = await state.control.readStatus();
+    const status = await state.control.readStatus();
+    if (attemptId !== state.activeAttemptId) return;
+    state.live.status = status;
+    state.live.currentTemperature = status.currentTemperature;
+    state.live.targetTemperature = status.targetTemperature;
     state.connected = true;
+    dispatchHealth({ type: "connect-success", attemptId, timestamp: Date.now() });
+    state.diagnostics.record({ generation: attemptId, stage: "connect", operation: "system", outcome: "success" });
+    state.lastConfirmedSession = null;
     state.message = "Connected. Calibrate a balloon or review a preset.";
   } catch (error) {
-    clearConnection();
+    state.diagnostics.record({
+      generation: attemptId,
+      stage: "connect",
+      operation: "system",
+      outcome: "error",
+      errorName: error?.name ?? "Error",
+      errorMessage: error?.message ?? String(error),
+      errorCode: error?.code ?? null
+    });
+    if (attemptId === state.activeAttemptId) {
+      const eventType = state.connectionHealth.status === "connecting" ? "connect-failure" : "disconnect";
+      detachConnection({ preserveLastConfirmed: false });
+      dispatchHealth({ type: eventType, attemptId, error: error.message });
+      state.error = error.message;
+    }
     if (client) await client.disconnect().catch(() => {});
-    state.error = error.message;
   } finally {
-    state.connecting = false;
-    render();
+    if (attemptId === state.connectionAttemptCounter) {
+      state.connecting = false;
+      render();
+    }
+    await flushDiagnostics();
   }
 }
 
@@ -389,24 +641,32 @@ async function disconnect() {
   try {
     await stopActiveSessions();
     const client = state.client;
-    clearConnection();
+    detachConnection({ preserveLastConfirmed: false });
     if (client) await client.disconnect();
+    dispatchHealth({ type: "reset" });
     state.message = "Disconnected";
   } catch (error) {
-    state.error = error.message;
+    state.error = error instanceof Error ? error.message : String(error);
   } finally {
     state.connecting = false;
     render();
+    await flushDiagnostics();
   }
 }
 
 async function startCalibration(draft) {
-  if (!state.control) throw new Error("Connect the Volcano first.");
+  if (!state.control || !state.connected || !hasFreshCompleteStatus()) {
+    throw new Error("Connect with a fresh, healthy status before calibrating.");
+  }
   if (state.runner?.active) throw new Error("Stop the active preset before calibrating.");
   if (state.calibrationSession?.active) throw new Error("Calibration is already active.");
+  const attemptId = state.activeAttemptId;
   state.calibrationDraft = draft;
   state.error = null;
-  state.calibrationSession = new CalibrationSession({ control: state.control, onUpdate: handleCalibrationUpdate });
+  state.calibrationSession = new CalibrationSession({
+    control: state.control,
+    onUpdate: snapshot => handleCalibrationUpdate(snapshot, attemptId)
+  });
   state.calibrationSnapshot = state.calibrationSession.snapshot();
   render();
   await state.calibrationSession.start(draft.referenceTemperatureC);
@@ -449,7 +709,7 @@ function openStartModal() {
   const preset = selectedPreset();
   const profile = activeProfile();
   const schedule = currentSchedule();
-  if (!state.connected || !state.control || !preset || !profile || !schedule || state.calibrationSession?.active) {
+  if (!state.connected || !hasFreshCompleteStatus() || !state.control || !preset || !profile || !schedule || state.calibrationSession?.active) {
     throw new Error("Connect a device, preset, and calibrated balloon before starting. Stop any active calibration first.");
   }
   byId("start-modal-content").innerHTML = `<span class="eyebrow">Confirm actuator commands</span><h2 id="start-modal-title">Start ${escapeHtml(preset.name)}?</h2><p class="muted">${escapeHtml(profile.name)} · estimated active fill ${formatDuration(schedule.totalDurationMs)}</p><ol class="step-list">${schedule.steps.map(step => `<li class="step-item"><span class="step-number">${step.index + 1}</span><span class="step-temp">${step.temperatureC} °C</span><span class="step-meta">${formatDuration(step.durationMs)}</span></li>`).join("")}</ol><p class="callout callout-warning">This will enable the heater and pump. Keep the app open and your screen unlocked. The pump pauses during temperature transitions.</p>`;
@@ -459,12 +719,47 @@ function openStartModal() {
 async function startRunner() {
   const preset = selectedPreset();
   const profile = activeProfile();
-  if (!state.runner || !preset || !profile || state.calibrationSession?.active) {
-    throw new Error("The run is not ready. Stop any active calibration first.");
+  if (!state.runner || !state.connected || !hasFreshCompleteStatus() || !preset || !profile || state.calibrationSession?.active) {
+    throw new Error("The run is not ready. Reconnect with a fresh status and stop any active calibration first.");
   }
   byId("start-modal").hidden = true;
   state.error = null;
   await state.runner.start(preset, profile.fullFillMs);
+}
+
+async function refreshStatus() {
+  const attemptId = state.activeAttemptId;
+  if (!state.control || attemptId === null) {
+    throw new Error("Connect the Volcano before refreshing status.");
+  }
+  const status = await state.control.readStatus({ recovery: true });
+  if (attemptId !== state.activeAttemptId || !status.complete) return;
+  state.live.status = status;
+  state.live.currentTemperature = status.currentTemperature;
+  state.live.targetTemperature = status.targetTemperature;
+  dispatchHealth({ type: "fresh-status", attemptId, timestamp: Date.now() });
+  state.error = null;
+  state.message = state.connectionHealth.tainted
+    ? "Status refreshed, but this connection generation remains uncertain. Reconnect before starting."
+    : "Status refreshed.";
+  render();
+  await flushDiagnostics();
+}
+
+async function exportDiagnostics() {
+  state.diagnosticReport = await state.diagnostics.exportReport();
+  state.confirmClearDiagnostics = false;
+  state.view = "device";
+  state.error = null;
+  render();
+}
+
+async function clearDiagnostics() {
+  await state.diagnostics.clear();
+  state.diagnosticReport = null;
+  state.confirmClearDiagnostics = false;
+  state.message = "Local diagnostics cleared.";
+  render();
 }
 
 async function handleAction(button) {
@@ -489,6 +784,19 @@ async function handleAction(button) {
     render();
   } else if (action === "stop-active") {
     await stopActiveSessions();
+    render();
+    await flushDiagnostics();
+  } else if (action === "refresh-status") {
+    await refreshStatus();
+  } else if (action === "export-diagnostics") {
+    await exportDiagnostics();
+  } else if (action === "clear-diagnostics") {
+    state.confirmClearDiagnostics = true;
+    render();
+  } else if (action === "confirm-clear-diagnostics") {
+    await clearDiagnostics();
+  } else if (action === "cancel-clear-diagnostics") {
+    state.confirmClearDiagnostics = false;
     render();
   } else if (action === "select-profile") {
     await state.repository.setActiveProfile(button.dataset.id);
@@ -560,17 +868,33 @@ document.addEventListener("keydown", event => {
 
 document.addEventListener("visibilitychange", () => {
   const hidden = document.hidden;
+  state.diagnostics.record({
+    stage: "visibility",
+    operation: "system",
+    outcome: hidden ? "hidden" : "visible",
+    visibility: hidden ? "hidden" : "visible"
+  });
   state.runner?.handleVisibility(hidden).catch(handleError);
   state.calibrationSession?.handleVisibility(hidden).catch(handleError);
+  flushDiagnostics();
 });
 
-setInterval(updateLiveRegions, 250);
+setInterval(() => {
+  const attemptId = state.activeAttemptId;
+  if (attemptId !== null && dispatchHealth({ type: "stale-check", attemptId, timestamp: Date.now() })) {
+    render();
+  }
+  updateLiveRegions();
+}, 250);
 
 async function initialize() {
   try {
     const [catalog] = await Promise.all([
       new GitPresetSource().list(),
-      state.repository.load()
+      state.repository.load(),
+      state.diagnostics.load().catch(error => {
+        state.diagnosticsError = error instanceof Error ? error.message : String(error);
+      })
     ]);
     state.catalog = catalog.presets;
     state.selectedPresetId = state.catalog[0]?.id ?? null;

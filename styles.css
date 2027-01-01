@@ -129,6 +129,15 @@ button {
   box-shadow: 0 0 0 0.25rem rgba(52, 211, 153, 0.12);
 }
 
+.connection-pill.warning {
+  color: #fde68a;
+}
+
+.connection-pill.warning .status-dot {
+  background: #fbbf24;
+  box-shadow: 0 0 0 0.25rem rgba(251, 191, 36, 0.12);
+}
+
 .privacy-dot {
   display: inline-block;
   flex: 0 0 auto;
@@ -154,6 +163,15 @@ button {
 .message-banner.success {
   border-color: rgba(52, 211, 153, 0.3);
   color: #a7f3d0;
+}
+
+.message-banner.warning {
+  border-color: rgba(251, 191, 36, 0.35);
+  color: #fde68a;
+}
+
+.stale {
+  opacity: 0.62;
 }
 
 .tab-bar {
@@ -612,6 +630,15 @@ button {
   border-radius: 0.85rem;
   background: var(--surface-strong);
   box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.35);
+}
+
+.diagnostic-report {
+  width: 100%;
+  min-height: 12rem;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.45;
 }
 
 @media (max-width: 44rem) {

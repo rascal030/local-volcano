@@ -10,12 +10,16 @@ A local-first, static Web Bluetooth app for the Storz & Bickel Volcano Hybrid. T
 - Guided calibration with a manual **Balloon full** endpoint.
 - Preset execution with pump pauses during temperature transitions.
 - Monotonic active-fill timing, cumulative millisecond rounding, and estimated schedule previews.
-- Serialized BLE commands, confirmation polling, command timeouts, and fresh status reads.
-- Explicit start confirmation, persistent Stop, fault checks, background abort, and no automatic reconnection or resumption.
+- Generation-scoped serialization for GATT discovery, reads, writes, and notification setup, with complete status snapshots and confirmation polling.
+- Queued-timeout cancellation, in-flight timeout invalidation, and late-result suppression so cancelled routine writes cannot execute later.
+- Explicit connection health and freshness indicators, last-confirmed stale session context, and generation-checked callbacks.
+- Explicit reconnect and Stop recovery, with no automatic reconnection, actuator retry, or sequence resumption.
+- Bounded, sanitized BLE diagnostics stored locally with manual copy/export and confirmed clearing.
+- Explicit start confirmation, persistent Stop, fault checks, and background abort.
 
 ## Privacy and preset sources
 
-The app has no account system, analytics, backend, telemetry, or automatic uploads. It downloads static application files and `presets.json` only. Calibration profiles, selected settings, serial number, and device status remain in the browser.
+The app has no account system, analytics, backend, telemetry, or automatic uploads. It downloads static application files and `presets.json` only. Calibration profiles, selected settings, serial number, device status, and diagnostics remain in the browser. Diagnostic exports use a field whitelist and persistent redaction history; copying or sharing a report is always a manual user action.
 
 `presets.json` is a **bootstrap source**, not a permanent requirement. `GitPresetSource` and `LocalPresetSource` expose the same catalog interface, so a local IndexedDB or manual-import source can replace or supplement the public file later without changing the execution engine.
 
@@ -40,22 +44,27 @@ Heat-up and transition time are excluded from the displayed active-fill duration
 
 - Dedicated heater/pump on/off characteristics; no toggle commands and no PRJSTAT writes.
 - Target writes use the confirmed four-byte little-endian encoding.
-- Commands are serialized and polled for confirmation instead of assuming an immediate status update.
-- Stop always commands pump off and heater off, even when the UI believes they are already off.
+- All application-issued GATT operations share one serialized queue per connection generation and are polled for confirmation instead of assuming an immediate status update.
+- A timeout cancels work that has not started. An in-flight timeout taints the generation, blocks routine work, and suppresses late results; only explicit safe-stop or recovery operations may continue.
+- Stop always commands pump off and heater off, even when the UI believes they are already off or a runner is idle.
 - Unconfirmed stops produce an explicit physical-verification warning.
+- Start requires a healthy connection and complete fresh status. Notification-only values are labeled as non-complete, and timeout-tainted generations require reconnecting.
+- Unexpected disconnects preserve last-confirmed session context with stale timestamps instead of resetting to an idle or apparently live state.
 - Late timer callbacks, stale status, faults, service mode, and temperature timeouts abort the sequence.
 - Hiding or locking the app attempts a safe stop and requires explicit restart; suspended sequences are never caught up automatically.
 - Firmware updates, fan-speed control, remote control, cloud sync, and auto-off setting changes are not implemented.
 
-**Actuator support must remain in draft review until supervised on-device acceptance passes. Keep the app open and the screen unlocked during calibration and execution. Always verify the Volcano physically if a stop or disconnect warning appears.**
+**Automated checks do not replace supervised on-device acceptance. Keep the app open and the screen unlocked during calibration and execution. After any timeout, disconnect, or unconfirmed Stop, treat the UI as unverified and check the Volcano physically.**
 
 ## Project layout
 
 - `app.js`, `index.html`, `styles.css` — responsive interface and view state.
 - `volcano-ble.js`, `ble-codec.js` — discovery, read-only transport, notifications, and decoding.
-- `control.js` — isolated actuator command queue and confirmation.
+- `ble-queue.js` — generation-scoped GATT serialization, timeout invalidation, and late-result suppression.
+- `control.js` — actuator commands, complete status snapshots, and confirmation.
+- `connection-health.js` — pure connection health and freshness transitions.
+- `ble-diagnostics.js`, `store.js`, `calibration-store.js` — sanitized diagnostics, IndexedDB persistence, and legacy migration.
 - `presets.js`, `presets.json` — public catalog validation, source abstraction, and schedule calculation.
-- `store.js`, `calibration-store.js` — IndexedDB persistence and legacy migration.
 - `timing.js`, `temperature.js`, `execution.js`, `calibration.js` — monotonic timing and guarded state machines.
 - `tests/` — codec, data, control, timing, execution, calibration, and DOM smoke tests.
 
@@ -68,7 +77,7 @@ npm test
 npm run check
 ```
 
-The suite covers preset privacy validation, schedule rounding, automatic calibration persistence and migration, active-fill clocks, BLE discovery options, command serialization and confirmation, stop failures, temperature timeouts, background aborts, late callbacks, and rendering of every application view.
+The suite covers preset privacy validation, schedule rounding, calibration persistence and migration, active-fill clocks, BLE discovery options, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction and retention, Stop recovery, background aborts, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
 
 ## OpenSpec backlog
 
@@ -77,7 +86,7 @@ Active planning changes, in recommended implementation order:
 1. [BLE connection recovery](openspec/changes/harden-ble-connection-recovery/proposal.md) — serialized GATT work, late-timeout prevention, truthful connection state, safe recovery, and [sanitized diagnostics](openspec/changes/harden-ble-connection-recovery/tasks.md).
 2. [Estimated fill visualization](openspec/changes/add-estimated-fill-visualization/proposal.md) — target-fill animation, program-step progress, optional estimated liters, and [implementation tasks](openspec/changes/add-estimated-fill-visualization/tasks.md).
 
-These artifacts are planning only; implementation starts after plan approval. Connection recovery comes first because animation and estimates are misleading when device state is uncertain.
+Review each change’s tasks for current progress. Connection recovery comes first because animation and estimates are misleading when device state is uncertain; physical acceptance remains separately tracked and is never inferred from mocked tests.
 
 ```sh
 OPENSPEC_TELEMETRY=0 npx --yes @fission-ai/openspec validate --strict --all
@@ -120,6 +129,15 @@ On iOS, discovery intentionally mirrors the official S&B app: short `S&B` name f
 - Test Stop, completion, a fault where safely reproducible, and Bluetooth disconnection.
 - Confirm the physical device is off after every stop or abort; never rely solely on the UI.
 - Compare estimated and actual balloon endpoints across repeated runs and balloon types.
+
+### 4. BLE recovery and diagnostics
+
+- Compare Mac and iPhone/Bluefy using the same preset, balloon, and foreground conditions; record exact errors and operation timings.
+- Record app, iOS, Bluefy, and Volcano firmware versions plus other clients, distance, Auto-Lock, and visibility transitions. Do not commit those device-specific records to Git.
+- In Device → BLE diagnostics, review the sanitized events and manually copy/export the report. Confirm clearing removes only diagnostic events, not calibration or presets.
+- Verify that notification-only values are labeled non-complete and that Start is disabled while status is stale or uncertain.
+- After a safely reproduced timeout or disconnect, confirm that no routine sequence resumes and that Stop or guided recovery remains available.
+- Physically verify the heater and pump after every failure. Automated late-write and concurrency tests do not prove physical iPhone behavior.
 
 ## Reference and independence
 

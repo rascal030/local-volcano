@@ -7,7 +7,8 @@ export const LOCAL_KEYS = Object.freeze({
   legacyWorkspace: "current",
   calibrationState: "calibrationState",
   settings: "settings",
-  localPresets: "localPresets"
+  localPresets: "localPresets",
+  bleDiagnostics: "bleDiagnostics"
 });
 
 function openDatabase() {
