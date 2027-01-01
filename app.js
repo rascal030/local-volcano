@@ -107,7 +107,8 @@ function renderHeader() {
   const globalStop = byId("global-stop-button");
   const stopping = state.runner?.state === "stopping" || state.calibrationSession?.state === "stopping";
   const activeStop = state.runner?.active || state.calibrationSession?.active;
-  globalStop.hidden = !activeStop && !stopping;
+  const needsStop = activeStop || stopping || state.runner?.state === "unknown" || state.calibrationSession?.state === "unknown";
+  globalStop.hidden = !needsStop;
   globalStop.disabled = stopping;
   globalStop.textContent = stopping ? "Stopping…" : "Stop";
   document.querySelectorAll("[data-action='navigate']").forEach(button => {
@@ -163,7 +164,7 @@ function renderRunView() {
       </div>
       ${!profile ? `<p class="callout callout-warning">Calibrate a balloon before running a preset. <button class="button button-secondary button-compact" data-action="navigate" data-view="calibrate" type="button">Open Calibrate</button></p>` : ""}
       ${schedule ? renderSchedule(schedule) : `<div class="empty-state">${state.catalog.length ? "Loading schedule…" : "No presets available."}</div>`}
-      ${snapshot?.active || snapshot?.state === "stopping" ? renderRunProgress(snapshot) : `<div class="button-row"><button class="button button-start" data-action="request-start" type="button" ${canStart ? "" : "disabled"}>Review &amp; start</button></div>`}
+      ${snapshot?.active || ["stopping", "unknown"].includes(snapshot?.state) ? renderRunProgress(snapshot) : `<div class="button-row"><button class="button button-start" data-action="request-start" type="button" ${canStart ? "" : "disabled"}>Review &amp; start</button></div>`}
       ${snapshot?.error && !snapshot.active ? `<p class="callout callout-danger">${escapeHtml(snapshot.error)}</p>` : ""}
       <p class="callout callout-warning">Keep this app open and your screen unlocked. Backgrounding aborts the sequence. Stop commands can fail if Bluetooth drops; always verify the device physically.</p>
     </section>`;
@@ -199,7 +200,7 @@ function renderCalibrationSession(snapshot) {
     <div class="button-row">
       ${snapshot.state === "ready" ? `<button class="button button-primary" data-action="start-filling" type="button">Start filling</button>` : ""}
       ${snapshot.state === "filling" ? `<button class="button button-primary" data-action="mark-full" type="button">Balloon full</button>` : ""}
-      ${snapshot.active || snapshot.state === "stopping" ? `<button class="button button-danger" data-action="cancel-calibration" type="button">Cancel &amp; stop</button>` : ""}
+      ${snapshot.active || ["stopping", "unknown"].includes(snapshot.state) ? `<button class="button button-danger" data-action="cancel-calibration" type="button">${snapshot.state === "unknown" ? "Retry stop" : "Cancel &amp; stop"}</button>` : ""}
     </div>
     <p class="callout callout-warning">The endpoint is manual. Calibration time is an estimate of balloon capacity, not a volume measurement.</p>
   </section>`;
@@ -500,10 +501,13 @@ async function handleAction(button) {
   } else if (action === "mark-full") {
     await completeCalibration();
   } else if (action === "cancel-calibration") {
-    await state.calibrationSession?.cancel();
-    state.calibrationSession = null;
-    state.calibrationSnapshot = null;
-    state.calibrationDraft = null;
+    const session = state.calibrationSession;
+    await session?.cancel();
+    if (session?.state !== "unknown") {
+      state.calibrationSession = null;
+      state.calibrationSnapshot = null;
+      state.calibrationDraft = null;
+    }
     render();
   } else if (action === "save-pending-calibration") {
     await savePendingCalibration();

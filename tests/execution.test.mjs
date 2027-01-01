@@ -110,3 +110,21 @@ test("fault during filling aborts the sequence", async () => {
   assert.equal(runner.state, "aborted");
   assert.match(runner.error, /fault/);
 });
+
+test("unconfirmed stop remains retryable", async () => {
+  const control = new FakeControl();
+  const time = fakeTime();
+  const manual = manualDelay();
+  time.delayFn = manual.delayFn;
+  const runner = new PresetRunner(runnerOptions(control, time));
+  const loop = runner.start(preset, 1000);
+  await waitForState(runner, "filling");
+  control.failStop = true;
+  await runner.stop();
+  assert.equal(runner.state, "unknown");
+  control.failStop = false;
+  await runner.stop();
+  manual.release();
+  await loop;
+  assert.equal(runner.state, "stopped");
+});
