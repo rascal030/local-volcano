@@ -300,7 +300,7 @@ function bindDataActions() {
 function bindDeviceActions() {
   ui.connect.addEventListener("click", async () => {
     ui.connect.disabled = true;
-    setConnectionStatus("Opening the Bluetooth device chooser… Select your Volcano; other nearby BLE devices may appear.");
+    setConnectionStatus("Opening the Bluetooth device chooser… Select your S&B Volcano.");
     try {
       client = new VolcanoReadonlyClient({
         onIdentity: renderIdentity,
