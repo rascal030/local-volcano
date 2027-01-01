@@ -1,0 +1,63 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import {
+  GitPresetSource,
+  LocalPresetSource,
+  calculatePresetSchedule,
+  loadPresetCatalog,
+  normalizePresetCatalog,
+  validatePresetCatalog
+} from "../presets.js";
+
+async function bootstrapCatalog() {
+  return JSON.parse(await readFile(new URL("../presets.json", import.meta.url), "utf8"));
+}
+
+test("bootstrap presets are valid and contain only public fields", async () => {
+  const catalog = await bootstrapCatalog();
+  assert.deepEqual(validatePresetCatalog(catalog), []);
+  assert.equal(catalog.presets.length, 2);
+});
+
+test("unknown fields are rejected to prevent accidental private metadata in Git", async () => {
+  const catalog = await bootstrapCatalog();
+  catalog.presets[0].serialNumber = "private";
+  assert.match(validatePresetCatalog(catalog).join(" "), /unsupported field serialNumber/);
+});
+
+test("preset shares must total exactly 100 percent", async () => {
+  const catalog = await bootstrapCatalog();
+  catalog.presets[0].steps[0].sharePercent = 20;
+  assert.match(validatePresetCatalog(catalog).join(" "), /exactly 100\.00%/);
+});
+
+test("schedule uses cumulative rounding and preserves total active-fill time", async () => {
+  const catalog = await bootstrapCatalog();
+  const schedule = calculatePresetSchedule(catalog.presets[0], 35000);
+  assert.deepEqual(schedule.steps.map(step => Math.round(step.durationMs / 1000)), [10, 10, 15]);
+  assert.equal(schedule.steps.at(-1).endMs, 35000);
+  assert.equal(schedule.steps.reduce((total, step) => total + step.durationMs, 0), 35000);
+});
+
+test("Git source downloads and validates the bootstrap catalog", async () => {
+  const catalog = await bootstrapCatalog();
+  const requests = [];
+  const source = new GitPresetSource({
+    fetchImpl: async (url, options) => {
+      requests.push({ url, options });
+      return { ok: true, json: async () => catalog };
+    }
+  });
+  assert.deepEqual(await source.list(), normalizePresetCatalog(catalog));
+  assert.equal(requests[0].options.cache, "no-cache");
+});
+
+test("preset source can later switch from bootstrap to local without changing consumers", async () => {
+  const catalog = await bootstrapCatalog();
+  const bootstrapSource = new GitPresetSource({ fetchImpl: async () => ({ ok: true, json: async () => catalog }) });
+  const localSource = new LocalPresetSource({ readCatalog: async () => catalog });
+  assert.equal((await loadPresetCatalog({ bootstrapSource, localSource, source: "bootstrap" })).presets.length, 2);
+  assert.equal((await loadPresetCatalog({ bootstrapSource, localSource, source: "local" })).presets.length, 2);
+  await assert.rejects(loadPresetCatalog({ bootstrapSource, source: "local" }), /not configured/);
+});
