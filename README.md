@@ -51,7 +51,7 @@ Then open `http://localhost:8000` in a Web Bluetooth-capable desktop browser. Fo
 
 1. Disconnect the official S&B app and every other Volcano BLE client; the Volcano accepts one central at a time.
 2. Open the HTTPS app URL in Bluefy and enable Bluetooth.
-3. Tap **Connect** and select the Volcano. This step and all subsequent steps are read-only.
+3. Tap **Connect** and select the Volcano. The picker intentionally shows all nearby BLE devices because advertising names and services vary; other devices may appear. This step and all subsequent steps are read-only.
 4. Verify that model, serial, firmware, current temperature, and target temperature appear. Change the temperature using the Volcano's physical controls and confirm that notifications update the page.
 5. Verify that PRJSTAT1/PRJSTAT2 raw values and indicated states update when using the physical controls.
 6. Change **Calibrated full-fill seconds** and confirm that program shares stay unchanged while calculated durations scale.
