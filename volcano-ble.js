@@ -13,6 +13,10 @@ export const VOLCANO_UUIDS = Object.freeze({
   statusService: uuid("10100000"),
   currentTemperature: uuid("10110001"),
   targetTemperature: uuid("10110003"),
+  heaterOn: uuid("1011000f"),
+  heaterOff: uuid("10110010"),
+  pumpOn: uuid("10110013"),
+  pumpOff: uuid("10110014"),
   bleFirmware: uuid("10100004"),
   firmware: uuid("10100005"),
   model: uuid("10100007"),
@@ -51,6 +55,7 @@ export class VolcanoReadonlyClient {
     this.onStatus = onStatus;
     this.onDisconnect = onDisconnect;
     this.device = null;
+    this.services = null;
     this.listeners = [];
     this.status = { prjstat1: null, prjstat2: null };
     this.handleGattDisconnect = this.handleGattDisconnect.bind(this);
@@ -79,6 +84,7 @@ export class VolcanoReadonlyClient {
         server.getPrimaryService(VOLCANO_UUIDS.controlService),
         server.getPrimaryService(VOLCANO_UUIDS.statusService)
       ]);
+      this.services = { controlService, statusService };
 
       const currentTemperature = await controlService.getCharacteristic(VOLCANO_UUIDS.currentTemperature);
       const targetTemperature = await controlService.getCharacteristic(VOLCANO_UUIDS.targetTemperature);
@@ -108,6 +114,13 @@ export class VolcanoReadonlyClient {
       await this.disconnect();
       throw error;
     }
+  }
+
+  getControlServices() {
+    if (!this.connected || !this.services) {
+      throw new Error("Volcano is not connected.");
+    }
+    return this.services;
   }
 
   async readIdentity(statusService) {
@@ -153,6 +166,7 @@ export class VolcanoReadonlyClient {
   }
 
   cleanup() {
+    this.services = null;
     for (const { characteristic, listener } of this.listeners) {
       characteristic.removeEventListener("characteristicvaluechanged", listener);
     }

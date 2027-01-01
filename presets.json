@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "presets": [
+    {
+      "id": "program-1",
+      "name": "Program 1",
+      "steps": [
+        { "temperatureC": 175, "sharePercent": 28.57 },
+        { "temperatureC": 180, "sharePercent": 28.57 },
+        { "temperatureC": 185, "sharePercent": 42.86 }
+      ]
+    },
+    {
+      "id": "program-2",
+      "name": "Program 2",
+      "steps": [
+        { "temperatureC": 180, "sharePercent": 44.44 },
+        { "temperatureC": 190, "sharePercent": 44.44 },
+        { "temperatureC": 195, "sharePercent": 11.12 }
+      ]
+    }
+  ]
+}

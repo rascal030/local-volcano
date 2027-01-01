@@ -2,112 +2,59 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Volcano Walking Skeleton</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1220">
+  <title>Volcano Local Studio</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <main>
-    <header>
-      <h1>Volcano walking skeleton</h1>
-      <p class="warning">Read-only prototype: no heater, pump, settings, or firmware commands are implemented.</p>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">V</div>
+        <div>
+          <h1>Volcano</h1>
+          <p>Local balloon studio</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <div class="connection-pill" id="connection-pill">
+          <span class="status-dot" id="connection-dot" aria-hidden="true"></span>
+          <span id="connection-label">Disconnected</span>
+        </div>
+        <button class="button button-danger button-compact" id="global-stop-button" data-action="stop-active" type="button" hidden>Stop</button>
+        <button class="button button-secondary button-compact" id="connect-button" data-action="toggle-connection" type="button">Connect</button>
+      </div>
     </header>
 
-    <section aria-labelledby="device-heading">
-      <h2 id="device-heading">1. Device</h2>
-      <div class="button-row">
-        <button id="connect" type="button">Connect</button>
-        <button id="disconnect" type="button" disabled>Disconnect</button>
-      </div>
-      <p id="connection-status" role="status">Not connected.</p>
-      <dl class="device-grid">
-        <dt>Model</dt><dd id="device-model">—</dd>
-        <dt>Serial</dt><dd id="device-serial">—</dd>
-        <dt>Firmware</dt><dd id="device-firmware">—</dd>
-        <dt>BLE firmware</dt><dd id="device-ble-firmware">—</dd>
-        <dt>Current temperature</dt><dd id="current-temperature">—</dd>
-        <dt>Target temperature</dt><dd id="target-temperature">—</dd>
-        <dt>Heater requested</dt><dd id="heater-requested">—</dd>
-        <dt>Regulation running</dt><dd id="regulation-running">—</dd>
-        <dt>Setpoint reached</dt><dd id="setpoint-reached">—</dd>
-        <dt>Pump requested</dt><dd id="pump-requested">—</dd>
-        <dt>Pump enabled</dt><dd id="pump-enabled">—</dd>
-        <dt>Fault indicated</dt><dd id="fault-indicated">—</dd>
-        <dt>Raw status</dt><dd id="raw-status">—</dd>
-      </dl>
-    </section>
+    <div class="message-banner" id="global-message" role="status">Loading local workspace…</div>
 
-    <section aria-labelledby="workspace-heading">
-      <h2 id="workspace-heading">2. Program and calibration</h2>
-      <div class="form-grid">
-        <label>Program name
-          <input id="program-name" type="text" maxlength="80">
-        </label>
-        <label>Balloon name
-          <input id="balloon-name" type="text" maxlength="80">
-        </label>
-        <label>Nominal capacity (mL)
-          <input id="nominal-capacity" type="number" min="1" step="1">
-        </label>
-        <label>Reference temperature (°C)
-          <input id="reference-temperature" type="number" min="40" max="230" step="1">
-        </label>
-        <label>Calibrated full-fill seconds
-          <input id="full-fill-seconds" type="number" min="0.001" step="0.1">
-        </label>
-      </div>
+    <nav class="tab-bar" aria-label="Main navigation">
+      <button class="tab-button active" data-action="navigate" data-view="run" type="button"><span aria-hidden="true">▶</span> Run</button>
+      <button class="tab-button" data-action="navigate" data-view="presets" type="button"><span aria-hidden="true">▤</span> Presets</button>
+      <button class="tab-button" data-action="navigate" data-view="calibrate" type="button"><span aria-hidden="true">◎</span> Calibrate</button>
+      <button class="tab-button" data-action="navigate" data-view="device" type="button"><span aria-hidden="true">⌁</span> Device</button>
+    </nav>
 
-      <div class="table-scroll">
-        <table>
-          <thead>
-            <tr><th>Temperature (°C)</th><th>Share of full fill (%)</th><th>Action</th></tr>
-          </thead>
-          <tbody id="steps-body"></tbody>
-        </table>
-      </div>
-      <div class="button-row">
-        <button id="add-step" type="button">Add step</button>
-        <button id="distribute-evenly" type="button">Distribute evenly</button>
-      </div>
-      <p id="share-total"></p>
-      <p id="validation-errors" class="error" role="alert" hidden></p>
-    </section>
+    <main id="main-content" class="main-content"></main>
 
-    <section aria-labelledby="schedule-heading">
-      <h2 id="schedule-heading">3. Calculated schedule</h2>
-      <div class="table-scroll">
-        <table>
-          <thead>
-            <tr><th>Step</th><th>Temperature</th><th>Share</th><th>Start</th><th>Duration</th><th>End</th></tr>
-          </thead>
-          <tbody id="schedule-body"></tbody>
-        </table>
-      </div>
-      <p id="schedule-total"></p>
-    </section>
+    <footer class="footer">
+      <span class="privacy-dot" aria-hidden="true"></span>
+      Calibration and device data stay in this browser. No account, analytics, or cloud sync.
+    </footer>
+  </div>
 
-    <section aria-labelledby="data-heading">
-      <h2 id="data-heading">4. Local data</h2>
-      <div class="button-row">
-        <button id="export-json" type="button">Export JSON</button>
-        <label class="file-button">Import JSON
-          <input id="import-json" type="file" accept="application/json,.json">
-        </label>
+  <div class="modal-backdrop" id="start-modal" hidden>
+    <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="start-modal-title">
+      <div id="start-modal-content"></div>
+      <div class="modal-actions">
+        <button class="button button-secondary" data-action="cancel-start" type="button">Cancel</button>
+        <button class="button button-danger" data-action="confirm-start" type="button">Start heater &amp; pump</button>
       </div>
-      <p id="data-status" role="status"></p>
     </section>
+  </div>
 
-    <section aria-labelledby="acceptance-heading">
-      <h2 id="acceptance-heading">Manual acceptance check</h2>
-      <ol>
-        <li>Open this page in Bluefy using HTTPS and disconnect other Volcano BLE clients.</li>
-        <li>Connect, select the S&B Volcano from the device list, and verify model, serial, firmware, current temperature, and target temperature.</li>
-        <li>Change the calibration and confirm that only the calculated times change.</li>
-        <li>Export the workspace, change it, import the file, and confirm the original values return.</li>
-        <li>Disconnect and confirm that the UI reports the disconnected state without reconnecting.</li>
-      </ol>
-    </section>
-  </main>
+  <div class="toast" id="toast" role="status" hidden></div>
   <script type="module" src="app.js"></script>
 </body>
 </html>

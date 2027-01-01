@@ -1,363 +1,578 @@
-import {
-  LIMITS,
-  calculateSchedule,
-  createDefaultWorkspace,
-  parseWorkspaceJson,
-  serializeWorkspace,
-  validateWorkspace
-} from "./model.js";
-import { loadStoredWorkspace, storeWorkspace } from "./store.js";
+import { CalibrationSession } from "./calibration.js";
+import { CalibrationRepository } from "./calibration-store.js";
+import { VolcanoControl } from "./control.js";
+import { PresetRunner } from "./execution.js";
+import { GitPresetSource, calculatePresetSchedule } from "./presets.js";
 import { VolcanoReadonlyClient } from "./volcano-ble.js";
 
 const byId = id => document.getElementById(id);
-const ui = {
-  connect: byId("connect"),
-  disconnect: byId("disconnect"),
-  connectionStatus: byId("connection-status"),
-  model: byId("device-model"),
-  serial: byId("device-serial"),
-  firmware: byId("device-firmware"),
-  bleFirmware: byId("device-ble-firmware"),
-  currentTemperature: byId("current-temperature"),
-  targetTemperature: byId("target-temperature"),
-  heaterRequested: byId("heater-requested"),
-  regulationRunning: byId("regulation-running"),
-  setpointReached: byId("setpoint-reached"),
-  pumpRequested: byId("pump-requested"),
-  pumpEnabled: byId("pump-enabled"),
-  faultIndicated: byId("fault-indicated"),
-  rawStatus: byId("raw-status"),
-  programName: byId("program-name"),
-  balloonName: byId("balloon-name"),
-  nominalCapacity: byId("nominal-capacity"),
-  referenceTemperature: byId("reference-temperature"),
-  fullFillSeconds: byId("full-fill-seconds"),
-  stepsBody: byId("steps-body"),
-  addStep: byId("add-step"),
-  distributeEvenly: byId("distribute-evenly"),
-  shareTotal: byId("share-total"),
-  validationErrors: byId("validation-errors"),
-  scheduleBody: byId("schedule-body"),
-  scheduleTotal: byId("schedule-total"),
-  exportJson: byId("export-json"),
-  importJson: byId("import-json"),
-  dataStatus: byId("data-status")
+const state = {
+  view: "run",
+  catalog: [],
+  selectedPresetId: null,
+  repository: new CalibrationRepository(),
+  calibrationState: { profiles: [], activeProfileId: null },
+  client: null,
+  control: null,
+  runner: null,
+  runnerSnapshot: null,
+  calibrationSession: null,
+  calibrationSnapshot: null,
+  calibrationDraft: null,
+  pendingCalibration: null,
+  connected: false,
+  connecting: false,
+  identity: {},
+  live: { currentTemperature: null, targetTemperature: null, status: null },
+  message: "Loading local workspace…",
+  error: null,
+  toastTimer: null
 };
 
-let workspace = createDefaultWorkspace();
-let client = null;
-let saveTimer = null;
-
-function setDataStatus(message, isError = false) {
-  ui.dataStatus.textContent = message;
-  ui.dataStatus.classList.toggle("error", isError);
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, character => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#039;"
+  })[character]);
 }
 
-function setConnectionStatus(message, isError = false) {
-  ui.connectionStatus.textContent = message;
-  ui.connectionStatus.classList.toggle("error", isError);
-}
-
-function formatMilliseconds(value) {
-  return `${(value / 1000).toFixed(2).replace(/\.?0+$/, "")} s`;
+function formatDuration(milliseconds) {
+  if (milliseconds === null || milliseconds === undefined || !Number.isFinite(milliseconds)) {
+    return "—";
+  }
+  const seconds = milliseconds / 1000;
+  if (seconds < 60) {
+    return `${seconds.toFixed(seconds < 10 ? 1 : 0)} s`;
+  }
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}m ${Math.round(seconds % 60)}s`;
 }
 
 function formatTemperature(value) {
-  return value === null || value === undefined ? "No valid reading" : `${value.toFixed(1)} °C`;
+  return value === null || value === undefined ? "—" : `${value.toFixed(1)} °C`;
 }
 
-function yesNo(value) {
-  return value ? "Yes" : "No";
+function formatDate(value) {
+  if (!value) return "—";
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
-function hexStatus(value) {
-  return value ? `0x${value.raw.toString(16).padStart(4, "0")}` : "—";
+function hexStatus(status) {
+  return status?.raw === undefined ? "—" : `0x${status.raw.toString(16).padStart(4, "0")}`;
 }
 
-function appendCell(row, value) {
-  const cell = document.createElement("td");
-  cell.textContent = value;
-  row.append(cell);
-  return cell;
+function selectedPreset() {
+  return state.catalog.find(preset => preset.id === state.selectedPresetId) ?? null;
 }
 
-function currentShareTotal() {
-  return workspace.program.steps.reduce((total, step) => total + (Number(step.sharePercent) || 0), 0);
+function activeProfile() {
+  return state.calibrationState.profiles.find(profile => profile.id === state.calibrationState.activeProfileId) ?? null;
 }
 
-function renderSchedule() {
-  const errors = validateWorkspace(workspace);
-  ui.shareTotal.textContent = `Share total: ${currentShareTotal().toFixed(2)}%`;
-  ui.validationErrors.textContent = errors.join(" ");
-  ui.validationErrors.hidden = errors.length === 0;
-  ui.scheduleBody.replaceChildren();
-
-  if (errors.length > 0) {
-    ui.scheduleTotal.textContent = "Correct the workspace errors to calculate a schedule.";
-    return;
-  }
-
-  const schedule = calculateSchedule(workspace);
-  for (const step of schedule.steps) {
-    const row = document.createElement("tr");
-    appendCell(row, step.index + 1);
-    appendCell(row, `${step.temperatureC} °C`);
-    appendCell(row, `${step.sharePercent.toFixed(2)}%`);
-    appendCell(row, formatMilliseconds(step.startMs));
-    appendCell(row, formatMilliseconds(step.durationMs));
-    appendCell(row, formatMilliseconds(step.endMs));
-    ui.scheduleBody.append(row);
-  }
-  ui.scheduleTotal.textContent = `Total active fill time: ${formatMilliseconds(schedule.totalDurationMs)}. Heat-up and connection delays are excluded.`;
-}
-
-function workspaceChanged() {
-  renderSchedule();
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(persistWorkspace, 250);
-}
-
-async function persistWorkspace() {
-  if (validateWorkspace(workspace).length > 0) {
-    setDataStatus("Fix the validation errors before saving.", true);
-    return;
-  }
+function currentSchedule() {
+  const preset = selectedPreset();
+  const profile = activeProfile();
+  if (!preset || !profile) return null;
   try {
-    await storeWorkspace(workspace);
-    setDataStatus("Saved locally in IndexedDB.");
-  } catch (error) {
-    setDataStatus(`Local save failed: ${error.message}. Export JSON to avoid data loss.`, true);
+    return calculatePresetSchedule(preset, profile.fullFillMs);
+  } catch {
+    return null;
   }
 }
 
-function renderSteps() {
-  ui.stepsBody.replaceChildren();
+function showToast(message) {
+  const toast = byId("toast");
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => { toast.hidden = true; }, 4000);
+}
 
-  workspace.program.steps.forEach((step, index) => {
-    const row = document.createElement("tr");
-    const temperatureCell = document.createElement("td");
-    const temperatureInput = document.createElement("input");
-    temperatureInput.type = "number";
-    temperatureInput.min = String(LIMITS.minTemperatureC);
-    temperatureInput.max = String(LIMITS.maxTemperatureC);
-    temperatureInput.step = "1";
-    temperatureInput.value = String(step.temperatureC);
-    temperatureInput.setAttribute("aria-label", `Step ${index + 1} temperature in Celsius`);
-    temperatureInput.addEventListener("input", () => {
-      step.temperatureC = temperatureInput.valueAsNumber;
-      workspaceChanged();
+function handleError(error) {
+  state.error = error instanceof Error ? error.message : String(error);
+  render();
+  showToast(state.error);
+}
+
+function renderHeader() {
+  const pill = byId("connection-pill");
+  pill.classList.toggle("connected", state.connected);
+  byId("connection-label").textContent = state.connected ? "Volcano connected" : "Disconnected";
+  const connectButton = byId("connect-button");
+  connectButton.textContent = state.connecting ? "Wait…" : state.connected ? "Disconnect" : "Connect";
+  connectButton.disabled = state.connecting;
+  const globalStop = byId("global-stop-button");
+  const stopping = state.runner?.state === "stopping" || state.calibrationSession?.state === "stopping";
+  const activeStop = state.runner?.active || state.calibrationSession?.active;
+  globalStop.hidden = !activeStop && !stopping;
+  globalStop.disabled = stopping;
+  globalStop.textContent = stopping ? "Stopping…" : "Stop";
+  document.querySelectorAll("[data-action='navigate']").forEach(button => {
+    button.classList.toggle("active", button.dataset.view === state.view);
+  });
+  const banner = byId("global-message");
+  banner.textContent = state.error ?? state.message;
+  banner.classList.toggle("error", Boolean(state.error));
+  banner.classList.toggle("success", !state.error && state.message.includes("saved"));
+}
+
+function optionItems(items, selectedId, valueKey, labelKey) {
+  return items.map(item => `<option value="${escapeHtml(item[valueKey])}" ${item[valueKey] === selectedId ? "selected" : ""}>${escapeHtml(item[labelKey])}</option>`).join("");
+}
+
+function renderSchedule(schedule) {
+  const snapshot = state.runnerSnapshot;
+  return `<ol class="schedule-list">${schedule.steps.map(step => {
+    const active = snapshot?.active && snapshot.stepIndex === step.index;
+    const complete = snapshot?.state === "complete" || (snapshot && step.index < snapshot.stepIndex);
+    return `<li class="schedule-item ${active ? "active" : ""} ${complete ? "complete" : ""}">
+      <span class="step-number">${step.index + 1}</span>
+      <span><span class="step-temp">${step.temperatureC} °C</span><br><span class="muted">${step.sharePercent.toFixed(2)}% of active fill</span></span>
+      <span class="step-meta">${formatDuration(step.durationMs)}<br>${formatDuration(step.startMs)} – ${formatDuration(step.endMs)}</span>
+    </li>`;
+  }).join("")}</ol>`;
+}
+
+function renderRunProgress(snapshot) {
+  const percent = snapshot.totalDurationMs > 0 ? Math.min(100, snapshot.elapsedMs / snapshot.totalDurationMs * 100) : 0;
+  return `<div class="run-summary"><strong id="run-state-message">${escapeHtml(snapshot.message)}</strong><span class="muted" id="run-progress-text">${formatDuration(snapshot.elapsedMs)} / ${formatDuration(snapshot.totalDurationMs)}</span></div>
+    <div class="progress-track" aria-label="Active fill progress"><div class="progress-bar" id="run-progress-bar" style="width:${percent}%"></div></div>
+    ${snapshot.error ? `<p class="callout callout-danger">${escapeHtml(snapshot.error)}</p>` : ""}
+    <div class="button-row"><button class="button button-stop" data-action="stop-run" type="button">Stop heater &amp; pump</button></div>`;
+}
+
+function renderRunView() {
+  const preset = selectedPreset();
+  const profile = activeProfile();
+  const schedule = currentSchedule();
+  const snapshot = state.runnerSnapshot;
+  const canStart = state.connected && state.control && preset && profile && schedule && !snapshot?.active && !["stopping", "unknown"].includes(snapshot?.state) && !state.calibrationSession?.active && !state.connecting;
+  return `<div class="section-heading"><div><span class="eyebrow">Balloon workflow</span><h2>Ready when you are</h2><p>Estimated active-fill time; heat-up transitions are excluded.</p></div><span class="badge badge-neutral">Local BLE</span></div>
+    <div class="metrics-grid">
+      <div class="metric"><span class="metric-label">Current temperature</span><span class="metric-value" data-live="current-temperature">${formatTemperature(state.live.currentTemperature)}</span></div>
+      <div class="metric"><span class="metric-label">Target temperature</span><span class="metric-value" data-live="target-temperature">${formatTemperature(state.live.targetTemperature)}</span></div>
+    </div>
+    <section class="card">
+      <div class="card-header"><h2>Sequence</h2><span class="badge">${schedule ? formatDuration(schedule.totalDurationMs) : "Not ready"}</span></div>
+      <div class="form-grid">
+        <label class="field">Preset<select class="select" id="run-preset">${optionItems(state.catalog, state.selectedPresetId, "id", "name")}</select></label>
+        <label class="field">Balloon calibration<select class="select" id="run-profile">${optionItems(state.calibrationState.profiles, state.calibrationState.activeProfileId, "id", "name")}</select></label>
+      </div>
+      ${!profile ? `<p class="callout callout-warning">Calibrate a balloon before running a preset. <button class="button button-secondary button-compact" data-action="navigate" data-view="calibrate" type="button">Open Calibrate</button></p>` : ""}
+      ${schedule ? renderSchedule(schedule) : `<div class="empty-state">${state.catalog.length ? "Loading schedule…" : "No presets available."}</div>`}
+      ${snapshot?.active || snapshot?.state === "stopping" ? renderRunProgress(snapshot) : `<div class="button-row"><button class="button button-start" data-action="request-start" type="button" ${canStart ? "" : "disabled"}>Review &amp; start</button></div>`}
+      ${snapshot?.error && !snapshot.active ? `<p class="callout callout-danger">${escapeHtml(snapshot.error)}</p>` : ""}
+      <p class="callout callout-warning">Keep this app open and your screen unlocked. Backgrounding aborts the sequence. Stop commands can fail if Bluetooth drops; always verify the device physically.</p>
+    </section>`;
+}
+
+function renderPresetsView() {
+  const profile = activeProfile();
+  return `<div class="section-heading"><div><span class="eyebrow">Git bootstrap</span><h2>Preset library</h2><p>Public, non-private definitions. Add or rename presets through Git; this list is read-only on your phone.</p></div><span class="badge badge-neutral">${state.catalog.length}/5 presets</span></div>
+    <div class="preset-grid">${state.catalog.map(preset => {
+      let duration = null;
+      if (profile) {
+        try { duration = calculatePresetSchedule(preset, profile.fullFillMs).totalDurationMs; } catch {}
+      }
+      return `<article class="card preset-card ${preset.id === state.selectedPresetId ? "selected" : ""}">
+        <div class="preset-card-header"><div><span class="eyebrow">${escapeHtml(preset.id)}</span><h3>${escapeHtml(preset.name)}</h3></div><span class="badge badge-neutral">Git</span></div>
+        <ol class="step-list">${preset.steps.map((step, index) => `<li class="step-item"><span class="step-number">${index + 1}</span><span class="step-temp">${step.temperatureC} °C</span><span class="step-meta">${step.sharePercent.toFixed(2)}%</span></li>`).join("")}</ol>
+        <div class="run-summary"><span class="muted">Estimated active fill</span><strong>${duration === null ? "Calibrate for timing" : formatDuration(duration)}</strong></div>
+        <button class="button button-secondary" data-action="use-preset" data-id="${escapeHtml(preset.id)}" type="button">Use this preset</button>
+      </article>`;
+    }).join("")}</div>
+    ${state.catalog.length === 0 ? `<div class="card empty-state">No valid bootstrap presets were loaded.</div>` : ""}`;
+}
+
+function renderCalibrationSession(snapshot) {
+  return `<section class="card">
+    <div class="card-header"><h2>Guided calibration</h2><span class="badge ${snapshot.state === "unknown" ? "badge-warning" : ""}">${escapeHtml(snapshot.state)}</span></div>
+    <p class="run-state" id="calibration-state-message">${escapeHtml(snapshot.message)}</p>
+    <div class="metrics-grid">
+      <div class="metric"><span class="metric-label">Active fill time</span><span class="metric-value" id="calibration-elapsed">${formatDuration(snapshot.elapsedMs)}</span></div>
+      <div class="metric"><span class="metric-label">Current temperature</span><span class="metric-value" data-live="current-temperature">${formatTemperature(snapshot.currentTemperature)}</span></div>
+    </div>
+    ${snapshot.error ? `<p class="callout callout-danger">${escapeHtml(snapshot.error)}</p>` : ""}
+    <div class="button-row">
+      ${snapshot.state === "ready" ? `<button class="button button-primary" data-action="start-filling" type="button">Start filling</button>` : ""}
+      ${snapshot.state === "filling" ? `<button class="button button-primary" data-action="mark-full" type="button">Balloon full</button>` : ""}
+      ${snapshot.active || snapshot.state === "stopping" ? `<button class="button button-danger" data-action="cancel-calibration" type="button">Cancel &amp; stop</button>` : ""}
+    </div>
+    <p class="callout callout-warning">The endpoint is manual. Calibration time is an estimate of balloon capacity, not a volume measurement.</p>
+  </section>`;
+}
+
+function renderCalibrateView() {
+  const snapshot = state.calibrationSession?.snapshot() ?? state.calibrationSnapshot;
+  const draft = state.calibrationDraft;
+  return `<div class="section-heading"><div><span class="eyebrow">On-device only</span><h2>Balloon calibration</h2><p>Profiles save automatically in this browser. Recalibrate whenever the balloon changes.</p></div><span class="badge">IndexedDB</span></div>
+    ${state.pendingCalibration ? `<section class="card"><h2>Calibration measured</h2><p class="muted">The device stopped, but the local save needs attention.</p><p class="callout callout-warning">Measured active fill: ${formatDuration(state.pendingCalibration.fullFillMs)}</p><div class="button-row"><button class="button button-primary" data-action="save-pending-calibration" type="button">Save on this iPhone</button></div></section>` : ""}
+    ${snapshot && (snapshot.active || ["ready", "stopping", "unknown", "aborted"].includes(snapshot.state)) ? renderCalibrationSession(snapshot) : ""}
+    <div class="profile-grid">${state.calibrationState.profiles.map(profile => `<article class="card profile-card ${profile.id === state.calibrationState.activeProfileId ? "selected" : ""}">
+      <div class="profile-row"><div><h3>${escapeHtml(profile.name)}</h3><p class="muted">${profile.nominalCapacityMl} mL · ${profile.referenceTemperatureC} °C reference</p></div>${profile.id === state.calibrationState.activeProfileId ? `<span class="badge">Active</span>` : ""}</div>
+      <div class="run-summary"><span class="muted">Measured full fill</span><strong>${formatDuration(profile.fullFillMs)}</strong></div>
+      <p class="muted">Updated ${escapeHtml(formatDate(profile.updatedAt ?? profile.createdAt))}</p>
+      <div class="button-row"><button class="button button-secondary" data-action="select-profile" data-id="${escapeHtml(profile.id)}" type="button">Use profile</button><button class="button button-secondary" data-action="recalibrate-profile" data-id="${escapeHtml(profile.id)}" type="button">Recalibrate</button></div>
+    </article>`).join("")}</div>
+    ${!snapshot?.active && !state.pendingCalibration ? `<section class="card">
+      <div class="card-header"><div><h2>${draft?.id ? "Recalibrate balloon" : "New balloon profile"}</h2><p class="muted">The profile is saved only after a confirmed measurement and stop.</p></div></div>
+      <form id="calibration-form" class="form-grid">
+        <label class="field field-full">Balloon name<input class="input" name="name" required maxlength="80" value="${escapeHtml(draft?.name ?? "")}" placeholder="e.g. 5 L easy valve"></label>
+        <label class="field">Nominal capacity (mL)<input class="input" name="capacity" type="number" min="1" step="1" required value="${escapeHtml(draft?.nominalCapacityMl ?? 5000)}"></label>
+        <label class="field">Reference temperature (°C)<input class="input" name="referenceTemperature" type="number" min="40" max="230" step="1" required value="${escapeHtml(draft?.referenceTemperatureC ?? 180)}"></label>
+        <div class="field-full"><button class="button button-primary" type="submit" ${state.connected && state.control && !state.runner?.active ? "" : "disabled"}>Heat for calibration</button></div>
+      </form>
+      <p class="callout">Connect the Volcano first. The app will heat to the reference temperature, wait for your fill command, then wait for “Balloon full”.</p>
+    </section>` : ""}`;
+}
+
+function renderDeviceView() {
+  const status = state.live.status;
+  const fault = status && (status.prjstat1.heaterFault || status.prjstat1.commonFault || status.prjstat1.pumpFault || status.prjstat2?.fault);
+  return `<div class="section-heading"><div><span class="eyebrow">Direct connection</span><h2>Device &amp; privacy</h2><p>Identity and status are read locally over Bluetooth Low Energy.</p></div><span class="badge ${fault ? "badge-warning" : "badge-neutral"}">${fault ? "Fault indicated" : "No fault indicated"}</span></div>
+    <section class="card"><div class="card-header"><h2>Volcano Hybrid</h2><button class="button button-secondary button-compact" data-action="toggle-connection" type="button">${state.connected ? "Disconnect" : "Connect"}</button></div>
+      <dl class="device-list">
+        <dt>Model</dt><dd>${escapeHtml(state.identity.model ?? "—")}</dd>
+        <dt>Serial</dt><dd>${escapeHtml(state.identity.serialNumber ?? "—")}</dd>
+        <dt>Firmware</dt><dd>${escapeHtml(state.identity.firmware ?? "—")}</dd>
+        <dt>BLE firmware</dt><dd>${escapeHtml(state.identity.bleFirmware ?? "—")}</dd>
+        <dt>Current</dt><dd data-live="current-temperature">${formatTemperature(state.live.currentTemperature)}</dd>
+        <dt>Target</dt><dd data-live="target-temperature">${formatTemperature(state.live.targetTemperature)}</dd>
+        <dt>Heater requested</dt><dd id="heater-requested" data-live="heater-requested">${status ? (status.prjstat1.heaterRequested ? "Yes" : "No") : "—"}</dd>
+        <dt>Pump enabled</dt><dd id="pump-enabled" data-live="pump-enabled">${status ? (status.prjstat1.pumpEnabled ? "Yes" : "No") : "—"}</dd>
+        <dt>PRJSTAT1</dt><dd>${hexStatus(status?.prjstat1)}</dd>
+        <dt>PRJSTAT2</dt><dd>${hexStatus(status?.prjstat2)}</dd>
+      </dl>
+    </section>
+    <section class="card"><h2>Privacy boundary</h2><p class="muted">The app downloads static code and bootstrap presets only. Calibration, selected profiles, serial number, and device status are not sent to GitHub or any analytics service. IndexedDB is specific to this browser and website origin.</p><p class="callout callout-warning">Actuator commands are sent only after you explicitly start calibration or a preset. Firmware updates and PRJSTAT writes are not implemented.</p></section>`;
+}
+
+function render() {
+  renderHeader();
+  const templates = {
+    run: renderRunView,
+    presets: renderPresetsView,
+    calibrate: renderCalibrateView,
+    device: renderDeviceView
+  };
+  byId("main-content").innerHTML = templates[state.view]();
+  updateLiveRegions();
+}
+
+function updateLiveRegions() {
+  const runner = state.runner?.snapshot() ?? state.runnerSnapshot;
+  if (runner) state.runnerSnapshot = runner;
+  const calibration = state.calibrationSession?.snapshot() ?? state.calibrationSnapshot;
+  if (calibration) state.calibrationSnapshot = calibration;
+  const current = state.live.currentTemperature ?? runner?.currentTemperature ?? calibration?.currentTemperature;
+  const target = state.live.targetTemperature ?? runner?.targetTemperature ?? calibration?.targetTemperature;
+  document.querySelectorAll("[data-live='current-temperature']").forEach(element => { element.textContent = formatTemperature(current); });
+  document.querySelectorAll("[data-live='target-temperature']").forEach(element => { element.textContent = formatTemperature(target); });
+  const heater = byId("heater-requested");
+  if (heater && state.live.status) heater.textContent = state.live.status.prjstat1.heaterRequested ? "Yes" : "No";
+  const pump = byId("pump-enabled");
+  if (pump && state.live.status) pump.textContent = state.live.status.prjstat1.pumpEnabled ? "Yes" : "No";
+  const runMessage = byId("run-state-message");
+  if (runMessage && runner) runMessage.textContent = runner.message;
+  const progressText = byId("run-progress-text");
+  if (progressText && runner) progressText.textContent = `${formatDuration(runner.elapsedMs)} / ${formatDuration(runner.totalDurationMs)}`;
+  const progressBar = byId("run-progress-bar");
+  if (progressBar && runner) progressBar.style.width = `${runner.totalDurationMs ? Math.min(100, runner.elapsedMs / runner.totalDurationMs * 100) : 0}%`;
+  const calibrationElapsed = byId("calibration-elapsed");
+  if (calibrationElapsed && calibration) calibrationElapsed.textContent = formatDuration(calibration.elapsedMs);
+  const calibrationMessage = byId("calibration-state-message");
+  if (calibrationMessage && calibration) calibrationMessage.textContent = calibration.message;
+}
+
+function handleRunnerUpdate(snapshot) {
+  const previous = state.runnerSnapshot;
+  state.runnerSnapshot = snapshot;
+  state.live.currentTemperature = snapshot.currentTemperature;
+  state.live.targetTemperature = snapshot.targetTemperature;
+  state.live.status = snapshot.status;
+  if (!previous || previous.state !== snapshot.state || previous.stepIndex !== snapshot.stepIndex) {
+    render();
+  } else {
+    updateLiveRegions();
+  }
+}
+
+function handleCalibrationUpdate(snapshot) {
+  const previous = state.calibrationSnapshot;
+  state.calibrationSnapshot = snapshot;
+  state.live.currentTemperature = snapshot.currentTemperature;
+  state.live.targetTemperature = snapshot.targetTemperature;
+  state.live.status = snapshot.status;
+  if (!previous || previous.state !== snapshot.state) {
+    render();
+  } else {
+    updateLiveRegions();
+  }
+}
+
+function refreshCalibrationState() {
+  state.calibrationState = state.repository.snapshot();
+}
+
+function clearConnection() {
+  state.runner?.reset();
+  state.calibrationSession?.reset();
+  state.client = null;
+  state.control = null;
+  state.runner = null;
+  state.runnerSnapshot = null;
+  state.calibrationSession = null;
+  state.calibrationSnapshot = null;
+  state.connected = false;
+  state.identity = {};
+  state.live = { currentTemperature: null, targetTemperature: null, status: null };
+}
+
+async function stopActiveSessions() {
+  if (state.runner && !["idle", "complete", "stopped", "aborted"].includes(state.runner.state)) {
+    await state.runner.stop();
+  }
+  if (state.calibrationSession && !["idle", "complete", "aborted"].includes(state.calibrationSession.state)) {
+    await state.calibrationSession.cancel();
+  }
+}
+
+async function connect() {
+  if (state.connecting || state.connected) return;
+  state.connecting = true;
+  state.error = null;
+  state.message = "Opening the Bluetooth device chooser…";
+  render();
+  let client;
+  try {
+    client = new VolcanoReadonlyClient({
+      onIdentity: identity => { state.identity = identity; render(); },
+      onTemperature: value => { state.live.currentTemperature = value; updateLiveRegions(); },
+      onTargetTemperature: value => { state.live.targetTemperature = value; updateLiveRegions(); },
+      onStatus: status => { state.live.status = status; updateLiveRegions(); },
+      onDisconnect: () => {
+        clearConnection();
+        state.error = "Bluetooth disconnected. Verify the heater and pump physically.";
+        render();
+      }
     });
-    temperatureCell.append(temperatureInput);
-    row.append(temperatureCell);
+    state.client = client;
+    await client.connect();
+    state.control = new VolcanoControl(client.getControlServices());
+    state.runner = new PresetRunner({ control: state.control, onUpdate: handleRunnerUpdate });
+    state.runnerSnapshot = state.runner.snapshot();
+    state.live.status = await state.control.readStatus();
+    state.connected = true;
+    state.message = "Connected. Calibrate a balloon or review a preset.";
+  } catch (error) {
+    clearConnection();
+    if (client) await client.disconnect().catch(() => {});
+    state.error = error.message;
+  } finally {
+    state.connecting = false;
+    render();
+  }
+}
 
-    const shareCell = document.createElement("td");
-    const shareInput = document.createElement("input");
-    shareInput.type = "number";
-    shareInput.min = "0.01";
-    shareInput.max = "100";
-    shareInput.step = "0.01";
-    shareInput.value = String(step.sharePercent);
-    shareInput.setAttribute("aria-label", `Step ${index + 1} share of full fill`);
-    shareInput.addEventListener("input", () => {
-      step.sharePercent = shareInput.valueAsNumber;
-      workspaceChanged();
+async function disconnect() {
+  if (state.connecting) return;
+  state.connecting = true;
+  state.error = null;
+  render();
+  try {
+    await stopActiveSessions();
+    const client = state.client;
+    clearConnection();
+    if (client) await client.disconnect();
+    state.message = "Disconnected";
+  } catch (error) {
+    state.error = error.message;
+  } finally {
+    state.connecting = false;
+    render();
+  }
+}
+
+async function startCalibration(draft) {
+  if (!state.control) throw new Error("Connect the Volcano first.");
+  if (state.runner?.active) throw new Error("Stop the active preset before calibrating.");
+  if (state.calibrationSession?.active) throw new Error("Calibration is already active.");
+  state.calibrationDraft = draft;
+  state.error = null;
+  state.calibrationSession = new CalibrationSession({ control: state.control, onUpdate: handleCalibrationUpdate });
+  state.calibrationSnapshot = state.calibrationSession.snapshot();
+  render();
+  await state.calibrationSession.start(draft.referenceTemperatureC);
+}
+
+async function savePendingCalibration() {
+  const pending = state.pendingCalibration;
+  if (!pending) return;
+  const { draft, fullFillMs } = pending;
+  if (draft.id) {
+    await state.repository.recalibrate(draft.id, fullFillMs);
+  } else {
+    await state.repository.createProfile({
+      name: draft.name,
+      nominalCapacityMl: draft.nominalCapacityMl,
+      referenceTemperatureC: draft.referenceTemperatureC,
+      fullFillMs
     });
-    shareCell.append(shareInput);
-    row.append(shareCell);
-
-    const actionCell = document.createElement("td");
-    const removeButton = document.createElement("button");
-    removeButton.type = "button";
-    removeButton.textContent = "Remove";
-    removeButton.disabled = workspace.program.steps.length === 1;
-    removeButton.addEventListener("click", () => {
-      workspace.program.steps.splice(index, 1);
-      distributeEvenly();
-      renderSteps();
-      workspaceChanged();
-    });
-    actionCell.append(removeButton);
-    row.append(actionCell);
-    ui.stepsBody.append(row);
-  });
-
-  ui.addStep.disabled = workspace.program.steps.length >= LIMITS.maxSteps;
+  }
+  refreshCalibrationState();
+  state.pendingCalibration = null;
+  state.calibrationSession = null;
+  state.calibrationSnapshot = null;
+  state.calibrationDraft = null;
+  state.error = null;
+  state.message = "Calibration saved only on this iPhone.";
+  render();
+  showToast("Calibration saved locally");
 }
 
-function distributeEvenly() {
-  const count = workspace.program.steps.length;
-  const baseBasisPoints = Math.floor(10000 / count);
-  const remainder = 10000 - baseBasisPoints * count;
-  workspace.program.steps.forEach((step, index) => {
-    step.sharePercent = (baseBasisPoints + (index < remainder ? 1 : 0)) / 100;
-  });
+async function completeCalibration() {
+  const session = state.calibrationSession;
+  if (!session) return;
+  const result = await session.markFull();
+  state.pendingCalibration = { draft: state.calibrationDraft, fullFillMs: result.fullFillMs };
+  await savePendingCalibration();
 }
 
-function renderWorkspace() {
-  ui.programName.value = workspace.program.name;
-  ui.balloonName.value = workspace.calibration.balloonName;
-  ui.nominalCapacity.value = String(workspace.calibration.nominalCapacityMl);
-  ui.referenceTemperature.value = String(workspace.calibration.referenceTemperatureC);
-  ui.fullFillSeconds.value = String(workspace.calibration.fullFillMs / 1000);
-  renderSteps();
-  renderSchedule();
+function openStartModal() {
+  const preset = selectedPreset();
+  const profile = activeProfile();
+  const schedule = currentSchedule();
+  if (!state.connected || !state.control || !preset || !profile || !schedule || state.calibrationSession?.active) {
+    throw new Error("Connect a device, preset, and calibrated balloon before starting. Stop any active calibration first.");
+  }
+  byId("start-modal-content").innerHTML = `<span class="eyebrow">Confirm actuator commands</span><h2 id="start-modal-title">Start ${escapeHtml(preset.name)}?</h2><p class="muted">${escapeHtml(profile.name)} · estimated active fill ${formatDuration(schedule.totalDurationMs)}</p><ol class="step-list">${schedule.steps.map(step => `<li class="step-item"><span class="step-number">${step.index + 1}</span><span class="step-temp">${step.temperatureC} °C</span><span class="step-meta">${formatDuration(step.durationMs)}</span></li>`).join("")}</ol><p class="callout callout-warning">This will enable the heater and pump. Keep the app open and your screen unlocked. The pump pauses during temperature transitions.</p>`;
+  byId("start-modal").hidden = false;
 }
 
-function renderIdentity(identity) {
-  ui.model.textContent = identity.model ?? "—";
-  ui.serial.textContent = identity.serialNumber ?? "—";
-  ui.firmware.textContent = identity.firmware ?? "—";
-  ui.bleFirmware.textContent = identity.bleFirmware ?? "—";
+async function startRunner() {
+  const preset = selectedPreset();
+  const profile = activeProfile();
+  if (!state.runner || !preset || !profile || state.calibrationSession?.active) {
+    throw new Error("The run is not ready. Stop any active calibration first.");
+  }
+  byId("start-modal").hidden = true;
+  state.error = null;
+  await state.runner.start(preset, profile.fullFillMs);
 }
 
-function renderStatus(status) {
-  const first = status.prjstat1;
-  const second = status.prjstat2;
-  ui.heaterRequested.textContent = first ? yesNo(first.heaterRequested) : "—";
-  ui.regulationRunning.textContent = first ? yesNo(first.regulationRunning) : "—";
-  ui.setpointReached.textContent = first ? yesNo(first.setpointReached) : "—";
-  ui.pumpRequested.textContent = first ? yesNo(first.pumpRequested) : "—";
-  ui.pumpEnabled.textContent = first ? yesNo(first.pumpEnabled) : "—";
-  const fault = Boolean(first && (first.heaterFault || first.commonFault || first.pumpFault)) || Boolean(second?.fault);
-  ui.faultIndicated.textContent = first || second ? yesNo(fault) : "—";
-  ui.rawStatus.textContent = `PRJSTAT1 ${hexStatus(first)}; PRJSTAT2 ${hexStatus(second)}${second?.serviceMode ? "; service mode indicated" : ""}`;
+async function handleAction(button) {
+  const action = button.dataset.action;
+  if (action === "navigate") {
+    state.view = button.dataset.view;
+    render();
+  } else if (action === "toggle-connection") {
+    await (state.connected ? disconnect() : connect());
+  } else if (action === "use-preset") {
+    state.selectedPresetId = button.dataset.id;
+    state.view = "run";
+    render();
+  } else if (action === "request-start") {
+    openStartModal();
+  } else if (action === "cancel-start") {
+    byId("start-modal").hidden = true;
+  } else if (action === "confirm-start") {
+    await startRunner();
+  } else if (action === "stop-run") {
+    await state.runner?.stop();
+    render();
+  } else if (action === "stop-active") {
+    await stopActiveSessions();
+    render();
+  } else if (action === "select-profile") {
+    await state.repository.setActiveProfile(button.dataset.id);
+    refreshCalibrationState();
+    render();
+  } else if (action === "recalibrate-profile") {
+    state.calibrationDraft = state.calibrationState.profiles.find(profile => profile.id === button.dataset.id);
+    state.view = "calibrate";
+    render();
+  } else if (action === "start-filling") {
+    await state.calibrationSession?.startFilling();
+    render();
+  } else if (action === "mark-full") {
+    await completeCalibration();
+  } else if (action === "cancel-calibration") {
+    await state.calibrationSession?.cancel();
+    state.calibrationSession = null;
+    state.calibrationSnapshot = null;
+    state.calibrationDraft = null;
+    render();
+  } else if (action === "save-pending-calibration") {
+    await savePendingCalibration();
+  }
 }
 
-function bindWorkspaceFields() {
-  ui.programName.addEventListener("input", () => {
-    workspace.program.name = ui.programName.value;
-    workspaceChanged();
-  });
-  ui.balloonName.addEventListener("input", () => {
-    workspace.calibration.balloonName = ui.balloonName.value;
-    workspaceChanged();
-  });
-  ui.nominalCapacity.addEventListener("input", () => {
-    workspace.calibration.nominalCapacityMl = ui.nominalCapacity.valueAsNumber;
-    workspaceChanged();
-  });
-  ui.referenceTemperature.addEventListener("input", () => {
-    workspace.calibration.referenceTemperatureC = ui.referenceTemperature.valueAsNumber;
-    workspaceChanged();
-  });
-  ui.fullFillSeconds.addEventListener("input", () => {
-    workspace.calibration.fullFillMs = Math.round(ui.fullFillSeconds.valueAsNumber * 1000);
-    workspaceChanged();
-  });
-  ui.addStep.addEventListener("click", () => {
-    if (workspace.program.steps.length >= LIMITS.maxSteps) {
-      return;
-    }
-    workspace.program.steps.push({ temperatureC: 180, sharePercent: 0 });
-    distributeEvenly();
-    renderSteps();
-    workspaceChanged();
-  });
-  ui.distributeEvenly.addEventListener("click", () => {
-    distributeEvenly();
-    renderSteps();
-    workspaceChanged();
-  });
-}
+document.addEventListener("click", event => {
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  handleAction(button).catch(handleError);
+});
 
-function bindDataActions() {
-  ui.exportJson.addEventListener("click", () => {
-    try {
-      const blob = new Blob([serializeWorkspace(workspace)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = "volcano-workspace.json";
-      document.body.append(anchor);
-      anchor.click();
-      anchor.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 0);
-      setDataStatus("Exported volcano-workspace.json.");
-    } catch (error) {
-      setDataStatus(`Export failed: ${error.message}`, true);
-    }
-  });
+document.addEventListener("change", event => {
+  if (event.target.id === "run-preset") {
+    state.selectedPresetId = event.target.value;
+    render();
+  } else if (event.target.id === "run-profile") {
+    state.repository.setActiveProfile(event.target.value).then(() => {
+      refreshCalibrationState();
+      render();
+    }).catch(handleError);
+  }
+});
 
-  ui.importJson.addEventListener("change", async () => {
-    const file = ui.importJson.files?.[0];
-    if (!file) {
-      return;
-    }
-    try {
-      const imported = parseWorkspaceJson(await file.text());
-      await storeWorkspace(imported);
-      workspace = imported;
-      renderWorkspace();
-      setDataStatus(`Imported and saved ${file.name}.`);
-    } catch (error) {
-      setDataStatus(`Import failed: ${error.message}`, true);
-    } finally {
-      ui.importJson.value = "";
-    }
-  });
-}
+document.addEventListener("submit", event => {
+  if (event.target.id !== "calibration-form") return;
+  event.preventDefault();
+  const data = new FormData(event.target);
+  const draft = {
+    id: state.calibrationDraft?.id,
+    name: String(data.get("name") ?? "").trim(),
+    nominalCapacityMl: Number(data.get("capacity")),
+    referenceTemperatureC: Number(data.get("referenceTemperature"))
+  };
+  if (!draft.name || !Number.isFinite(draft.nominalCapacityMl) || draft.nominalCapacityMl <= 0 || !Number.isFinite(draft.referenceTemperatureC) || draft.referenceTemperatureC < 40 || draft.referenceTemperatureC > 230) {
+    handleError(new Error("Enter a balloon name, positive capacity, and reference temperature between 40 and 230 °C."));
+    return;
+  }
+  startCalibration(draft).catch(handleError);
+});
 
-function bindDeviceActions() {
-  ui.connect.addEventListener("click", async () => {
-    ui.connect.disabled = true;
-    setConnectionStatus("Opening the Bluetooth device chooser… Select your S&B Volcano.");
-    try {
-      client = new VolcanoReadonlyClient({
-        onIdentity: renderIdentity,
-        onTemperature: value => {
-          ui.currentTemperature.textContent = formatTemperature(value);
-        },
-        onTargetTemperature: value => {
-          ui.targetTemperature.textContent = formatTemperature(value);
-        },
-        onStatus: renderStatus,
-        onDisconnect: () => {
-          setConnectionStatus("Disconnected. Automatic reconnection is disabled.");
-          ui.disconnect.disabled = true;
-          ui.connect.disabled = false;
-          client = null;
-        }
-      });
-      await client.connect();
-      setConnectionStatus(`Connected to ${client.device?.name ?? "Volcano"}. Read-only session active.`);
-      ui.disconnect.disabled = false;
-    } catch (error) {
-      client = null;
-      ui.disconnect.disabled = true;
-      setConnectionStatus(error.message, true);
-    } finally {
-      ui.connect.disabled = false;
-    }
-  });
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    byId("start-modal").hidden = true;
+  }
+});
 
-  ui.disconnect.addEventListener("click", async () => {
-    if (client) {
-      await client.disconnect();
-      client = null;
-    }
-    ui.disconnect.disabled = true;
-    setConnectionStatus("Disconnected.");
-  });
-}
+document.addEventListener("visibilitychange", () => {
+  const hidden = document.hidden;
+  state.runner?.handleVisibility(hidden).catch(handleError);
+  state.calibrationSession?.handleVisibility(hidden).catch(handleError);
+});
+
+setInterval(updateLiveRegions, 250);
 
 async function initialize() {
-  bindWorkspaceFields();
-  bindDataActions();
-  bindDeviceActions();
-  renderWorkspace();
-
   try {
-    const stored = await loadStoredWorkspace();
-    if (stored) {
-      workspace = stored;
-      renderWorkspace();
-      setDataStatus("Loaded the locally saved workspace.");
-    } else {
-      setDataStatus("Default workspace ready. Changes will save locally.");
-    }
+    const [catalog] = await Promise.all([
+      new GitPresetSource().list(),
+      state.repository.load()
+    ]);
+    state.catalog = catalog.presets;
+    state.selectedPresetId = state.catalog[0]?.id ?? null;
+    refreshCalibrationState();
+    state.message = "Local workspace ready. Connect your Volcano when ready.";
   } catch (error) {
-    setDataStatus(`Local storage is unavailable: ${error.message}. You can still edit and export JSON.`, true);
+    state.error = error.message;
   }
+  render();
 }
 
 initialize();
