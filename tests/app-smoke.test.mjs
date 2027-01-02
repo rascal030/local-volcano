@@ -82,11 +82,32 @@ async function flush() {
   }
 }
 
-test("all application views render with browser APIs mocked", async () => {
+test("app views copy diagnostics directly and show manual fallback only after clipboard failure", async t => {
   const dom = createDom();
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const originalSetTimeout = globalThis.setTimeout;
+  let copiedReport = null;
+  let clipboardError = null;
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      clipboard: {
+        writeText: async report => {
+          if (clipboardError) throw clipboardError;
+          copiedReport = report;
+        }
+      }
+    }
+  });
+  t.after(() => {
+    if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+    else delete globalThis.navigator;
+    globalThis.setTimeout = originalSetTimeout;
+  });
   globalThis.document = dom.document;
   globalThis.indexedDB = createIndexedDb();
   globalThis.setInterval = () => 0;
+  globalThis.setTimeout = () => 0;
   const catalog = JSON.parse(await readFile(new URL("../presets.json", import.meta.url), "utf8"));
   globalThis.fetch = async () => ({ ok: true, json: async () => catalog });
 
@@ -106,10 +127,19 @@ test("all application views render with browser APIs mocked", async () => {
   assert.match(dom.elements.get("main-content").innerHTML, /Connection health/);
   assert.match(dom.elements.get("main-content").innerHTML, /BLE diagnostics/);
 
-  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "export-diagnostics" } }) } });
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "copy-diagnostics" } }) } });
   await flush();
+  assert.match(copiedReport, /schemaVersion/);
+  assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /diagnostic-report/);
+  assert.match(dom.elements.get("global-message").textContent, /copied to the clipboard/);
+
+  clipboardError = new Error("Clipboard denied");
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "copy-diagnostics" } }) } });
+  await flush();
+  assert.match(dom.elements.get("main-content").innerHTML, /Manual copy fallback/);
   assert.match(dom.elements.get("main-content").innerHTML, /diagnostic-report/);
   assert.match(dom.elements.get("main-content").innerHTML, /schemaVersion/);
+  assert.match(dom.elements.get("global-message").textContent, /Automatic copy failed/);
 
   dom.handlers.click({ target: { closest: () => ({ dataset: { action: "clear-diagnostics" } }) } });
   await flush();
@@ -117,4 +147,5 @@ test("all application views render with browser APIs mocked", async () => {
   dom.handlers.click({ target: { closest: () => ({ dataset: { action: "confirm-clear-diagnostics" } }) } });
   await flush();
   assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /diagnostic-report/);
+  assert.equal(dom.elements.get("global-message").textContent, "Local diagnostics cleared.");
 });

@@ -117,13 +117,17 @@ export class BleDiagnostics {
     if (this.version === version) this.dirty = false;
   }
 
-  async exportReport() {
-    await this.flush();
+  createReport() {
     return JSON.stringify({
       schemaVersion: 1,
       exportedAt: this.now().toISOString(),
       events: this.snapshot()
     }, null, 2);
+  }
+
+  async exportReport() {
+    await this.flush();
+    return this.createReport();
   }
 
   async clear() {

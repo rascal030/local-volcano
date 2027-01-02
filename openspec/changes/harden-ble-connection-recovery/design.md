@@ -81,7 +81,7 @@ Existing visibility-change abort behavior remains intact, and foregrounding neve
 
 Store a bounded diagnostic event buffer under a separate local IndexedDB key. Use a field whitelist containing timestamps, generation, operation type and stage, queue wait, execution duration, visibility state, and sanitized error classification. Exclude serial numbers, identity values, calibration profiles, raw status payloads, temperatures, and characteristic contents. Redaction history persists after the active identity is cleared, and events are flushed at connection, error, visibility, export, and clearing transitions.
 
-Provide explicit copy/export and clear actions with confirmation. There is no automatic upload, analytics, or remote logging. The supervised acceptance record separately captures user-supplied iOS, Bluefy, app, and Volcano firmware versions plus other-client and Auto-Lock conditions; those values are never committed to Git.
+Provide an explicit Copy report action and confirmed clearing. Create the report synchronously and invoke `navigator.clipboard.writeText()` directly from the button gesture before awaiting storage, preserving iOS user activation. Successful copies do not render a report textarea. If clipboard access is unavailable or denied, show a manual-copy fallback containing the same sanitized report. There is no automatic upload, analytics, or remote logging. The supervised acceptance record separately captures user-supplied iOS, Bluefy, app, and Volcano firmware versions plus other-client and Auto-Lock conditions; those values are never committed to Git.
 
 ### 6. Implement in evidence-preserving order
 

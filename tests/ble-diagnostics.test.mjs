@@ -81,13 +81,16 @@ test("diagnostic retention is bounded", () => {
   assert.deepEqual(log.snapshot().map(event => event.generation), [3, 4, 5]);
 });
 
-test("export is copyable JSON and clear removes local events", async () => {
+test("report creation is synchronous, export is copyable JSON, and clear removes local events", async () => {
   const storage = memoryStorage();
   const log = diagnostics(storage);
   log.record({ generation: 1, stage: "connect", outcome: "success", privateValue: "SERIAL123" });
+  const immediateReport = JSON.parse(log.createReport());
+  assert.equal(immediateReport.schemaVersion, 1);
+  assert.equal(immediateReport.events.length, 1);
+  assert.equal(storage.values.has(LOCAL_KEYS.bleDiagnostics), false);
   const report = JSON.parse(await log.exportReport());
-  assert.equal(report.schemaVersion, 1);
-  assert.equal(report.events.length, 1);
+  assert.deepEqual(report, immediateReport);
   assert.equal("privateValue" in report.events[0], false);
   assert.doesNotMatch(JSON.stringify(report), /SERIAL123/);
 

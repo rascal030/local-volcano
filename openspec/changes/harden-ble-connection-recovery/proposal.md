@@ -10,7 +10,7 @@ The Mac workflow remains connected, while the iPhone reports repeated BLE timeou
 - Cancel queued work on timeout, invalidate uncertain in-flight operations, prevent late results from updating current UI, and block routine commands until explicit recovery.
 - Replace the binary connection presentation with explicit health, freshness, and last-confirmed session state.
 - Preserve unexpected-disconnect context, ignore stale connection callbacks, require explicit reconnect, and keep Stop or guided recovery available when actuator state is active or unknown.
-- Add sanitized, local-only diagnostics with manual export and clear actions so the physical iPhone failure can be localized without uploading private data.
+- Add sanitized, local-only diagnostics with user-gesture clipboard copy, failure-only manual fallback, and confirmed clearing so the physical iPhone failure can be localized without uploading private data.
 
 ## Capabilities
 

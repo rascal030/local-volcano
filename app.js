@@ -327,11 +327,11 @@ function renderConnectionHealth() {
 function renderDiagnostics() {
   return `<section class="card" id="diagnostics-card">
     <div class="card-header"><h2>BLE diagnostics</h2><span class="badge badge-neutral">${state.diagnostics.snapshot().length} events</span></div>
-    <p class="muted">Sanitized events stay in this browser. Export is manual; nothing is uploaded automatically.</p>
+    <p class="muted">Sanitized events stay in this browser. Copying uses your clipboard only after you tap; nothing is uploaded automatically.</p>
     ${state.diagnosticsError ? `<p class="callout callout-danger">Diagnostic storage: ${escapeHtml(state.diagnosticsError)}</p>` : ""}
-    <div class="button-row"><button class="button button-secondary" data-action="export-diagnostics" type="button">Copy / export report</button><button class="button button-secondary" data-action="clear-diagnostics" type="button">Clear diagnostics</button></div>
+    <div class="button-row"><button class="button button-secondary" data-action="copy-diagnostics" type="button">Copy report</button><button class="button button-secondary" data-action="clear-diagnostics" type="button">Clear diagnostics</button></div>
     ${state.confirmClearDiagnostics ? `<p class="callout callout-warning">Clear all local diagnostic events?<div class="button-row"><button class="button button-danger" data-action="confirm-clear-diagnostics" type="button">Confirm clear</button><button class="button button-secondary" data-action="cancel-clear-diagnostics" type="button">Cancel</button></div></p>` : ""}
-    ${state.diagnosticReport ? `<label class="field field-full">Diagnostic report<textarea class="input diagnostic-report" id="diagnostic-report" readonly rows="12">${escapeHtml(state.diagnosticReport)}</textarea></label>` : ""}
+    ${state.diagnosticReport ? `<p class="callout callout-warning">Automatic copy was unavailable or denied. Select and copy the report manually; nothing was uploaded.</p><label class="field field-full">Manual copy fallback<textarea class="input diagnostic-report" id="diagnostic-report" readonly rows="12">${escapeHtml(state.diagnosticReport)}</textarea></label>` : ""}
   </section>`;
 }
 
@@ -746,18 +746,34 @@ async function refreshStatus() {
   await flushDiagnostics();
 }
 
-async function exportDiagnostics() {
-  state.diagnosticReport = await state.diagnostics.exportReport();
+async function copyDiagnosticsReport() {
+  const report = state.diagnostics.createReport();
   state.confirmClearDiagnostics = false;
   state.view = "device";
-  state.error = null;
+  let copied = false;
+  try {
+    if (!navigator.clipboard?.writeText) {
+      throw new Error("Clipboard API is unavailable.");
+    }
+    await navigator.clipboard.writeText(report);
+    copied = true;
+    state.diagnosticReport = null;
+    state.error = null;
+    state.message = "Diagnostic report copied to the clipboard. Nothing was uploaded.";
+  } catch {
+    state.diagnosticReport = report;
+    state.error = "Automatic copy failed. Use the manual copy fallback below; nothing was uploaded.";
+  }
+  await flushDiagnostics();
   render();
+  if (copied) showToast("Diagnostic report copied");
 }
 
 async function clearDiagnostics() {
   await state.diagnostics.clear();
   state.diagnosticReport = null;
   state.confirmClearDiagnostics = false;
+  state.error = null;
   state.message = "Local diagnostics cleared.";
   render();
 }
@@ -788,8 +804,8 @@ async function handleAction(button) {
     await flushDiagnostics();
   } else if (action === "refresh-status") {
     await refreshStatus();
-  } else if (action === "export-diagnostics") {
-    await exportDiagnostics();
+  } else if (action === "copy-diagnostics") {
+    await copyDiagnosticsReport();
   } else if (action === "clear-diagnostics") {
     state.confirmClearDiagnostics = true;
     render();
