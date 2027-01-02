@@ -154,7 +154,7 @@ test("app views preserve timing settings, diagnostic copying, and version inform
 
   await import("../app.js");
   await flush();
-  assert.match(dom.elements.get("main-content").innerHTML, /Fill your balloon/);
+  assert.match(dom.elements.get("main-content").innerHTML, /The Growing Chamber/);
   assert.match(dom.elements.get("main-content").innerHTML, /Program 1/);
   assert.equal(dom.elements.get("app-version").textContent, `App v${APP_VERSION}`);
   assert.equal(bluetoothCalls, 0);
@@ -163,7 +163,7 @@ test("app views preserve timing settings, diagnostic copying, and version inform
   assert.match(dom.elements.get("main-content").innerHTML, /7.1 s/);
   assert.match(dom.elements.get("main-content").innerHTML, /35.5 s/);
 
-  for (const [view, expected] of [["presets", "Preset library"], ["calibrate", "Balloon calibration"], ["manual", "Manual control"], ["device", "Device &amp; privacy"], ["run", "Fill your balloon"]]) {
+  for (const [view, expected] of [["presets", "Growth Recipes"], ["calibrate", "Culture Calibration"], ["manual", "Manual control"], ["device", "Device &amp; privacy"], ["run", "The Growing Chamber"]]) {
     dom.handlers.click({ target: { closest: () => ({ dataset: { action: "navigate", view } }) } });
     await flush();
     assert.match(dom.elements.get("main-content").innerHTML, new RegExp(expected));

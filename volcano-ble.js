@@ -3,8 +3,8 @@ import {
   decodePrjstat1,
   decodePrjstat2,
   decodeTemperature
-} from "./ble-codec.js?v=0.3.2";
-import { BleOperationError, BleOperationQueue } from "./ble-queue.js?v=0.3.2";
+} from "./ble-codec.js?v=0.3.3";
+import { BleOperationError, BleOperationQueue } from "./ble-queue.js?v=0.3.3";
 
 const UUID_SUFFIX = "5354-4f52-5a26-4249434b454c";
 const uuid = prefix => `${prefix}-${UUID_SUFFIX}`;
