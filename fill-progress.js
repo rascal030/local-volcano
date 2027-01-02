@@ -85,41 +85,91 @@ export function createFillProgress({ schedule, snapshot, profile }) {
 
 export function renderBalloonSvg(progress, { size = 200 } = {}) {
   const fillPercent = progress.displayPercent;
-  const fillHeight = size * 0.72 * (fillPercent / 100);
-  const balloonTop = size * 0.08;
-  const balloonBottom = size * 0.80;
-  const balloonHeight = balloonBottom - balloonTop;
-  const fillY = balloonBottom - (balloonHeight * fillPercent / 100);
-  const cx = size / 2;
-  const rx = size * 0.32;
-  const ry = size * 0.36;
+  const W = size;
+  const H = size * 1.7;
+  const cx = W / 2;
+
+  // Balloon: tall cylinder with rounded top
+  const balloonW = W * 0.5;
+  const balloonX = cx - balloonW / 2;
+  const balloonTop = H * 0.06;
+  const balloonBottom = H * 0.70;
+  const balloonH = balloonBottom - balloonTop;
+  const cornerR = balloonW * 0.3;
+
+  // Connector between balloon and base
+  const connW = W * 0.08;
+  const connTop = balloonBottom;
+  const connBottom = H * 0.75;
+
+  // Base: truncated cone (wider at bottom)
+  const baseTop = connBottom;
+  const baseBottom = H * 0.97;
+  const baseTopW = W * 0.3;
+  const baseBottomW = W * 0.7;
+
+  // Fill geometry
+  const fillY = balloonBottom - (balloonH * fillPercent / 100);
 
   const steps = progress.steps;
   const currentStep = steps[progress.currentStepIndex];
   const stepColor = currentStep?.color ?? "#5eead4";
 
-  return `<svg class="balloon-svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="Balloon fill: ${fillPercent}% of target">
+  const balloonPath = `M ${balloonX} ${balloonBottom}
+    L ${balloonX} ${balloonTop + cornerR}
+    Q ${balloonX} ${balloonTop} ${balloonX + cornerR} ${balloonTop}
+    L ${balloonX + balloonW - cornerR} ${balloonTop}
+    Q ${balloonX + balloonW} ${balloonTop} ${balloonX + balloonW} ${balloonTop + cornerR}
+    L ${balloonX + balloonW} ${balloonBottom}
+    Z`;
+
+  const basePath = `M ${cx - baseTopW / 2} ${baseTop}
+    L ${cx + baseTopW / 2} ${baseTop}
+    L ${cx + baseBottomW / 2} ${baseBottom}
+    L ${cx - baseBottomW / 2} ${baseBottom}
+    Z`;
+
+  const clipId = "balloon-clip";
+  const gradId = "fill-grad";
+
+  return `<svg class="balloon-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Balloon fill: ${fillPercent}% of target">
     <defs>
-      <clipPath id="balloon-clip">
-        <ellipse cx="${cx}" cy="${balloonTop + balloonHeight / 2}" rx="${rx}" ry="${ry}"/>
-      </clipPath>
-      <linearGradient id="fill-gradient" x1="0" y1="1" x2="0" y2="0">
-        <stop offset="0%" stop-color="${stepColor}" stop-opacity="0.9"/>
-        <stop offset="100%" stop-color="${stepColor}" stop-opacity="0.5"/>
+      <clipPath id="${clipId}"><path d="${balloonPath}"/></clipPath>
+      <linearGradient id="${gradId}" x1="0" y1="1" x2="0" y2="0">
+        <stop offset="0%" stop-color="${stepColor}" stop-opacity="0.85"/>
+        <stop offset="100%" stop-color="${stepColor}" stop-opacity="0.45"/>
+      </linearGradient>
+      <linearGradient id="base-grad" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stop-color="#1e293b"/>
+        <stop offset="50%" stop-color="#334155"/>
+        <stop offset="100%" stop-color="#1e293b"/>
       </linearGradient>
     </defs>
-    <ellipse cx="${cx}" cy="${balloonTop + balloonHeight / 2}" rx="${rx}" ry="${ry}"
-      fill="none" stroke="rgba(148,163,184,0.3)" stroke-width="2"/>
-    <g clip-path="url(#balloon-clip)">
-      <rect x="0" y="${fillY}" width="${size}" height="${balloonBottom - fillY + 10}"
-        fill="url(#fill-gradient)" class="balloon-fill-rect"/>
+
+    <!-- Base (cone) -->
+    <path d="${basePath}" fill="url(#base-grad)" stroke="rgba(148,163,184,0.3)" stroke-width="1.5"/>
+    <!-- Base display panel -->
+    <rect x="${cx - W * 0.12}" y="${baseTop + (baseBottom - baseTop) * 0.3}" width="${W * 0.24}" height="${(baseBottom - baseTop) * 0.3}" rx="3" fill="#0f172a" stroke="rgba(148,163,184,0.2)" stroke-width="1"/>
+
+    <!-- Connector -->
+    <rect x="${cx - connW / 2}" y="${connTop}" width="${connW}" height="${connBottom - connTop}" rx="2" fill="#475569" stroke="rgba(148,163,184,0.3)" stroke-width="1"/>
+
+    <!-- Balloon outline -->
+    <path d="${balloonPath}" fill="rgba(148,163,184,0.04)" stroke="rgba(148,163,184,0.3)" stroke-width="2"/>
+
+    <!-- Balloon fill -->
+    <g clip-path="url(#${clipId})">
+      <rect x="${balloonX}" y="${fillY}" width="${balloonW}" height="${balloonBottom - fillY + 5}"
+        fill="url(#${gradId})" class="balloon-fill-rect"/>
     </g>
-    <ellipse cx="${cx}" cy="${balloonTop + balloonHeight / 2}" rx="${rx}" ry="${ry}"
-      fill="none" stroke="${stepColor}" stroke-width="2" stroke-opacity="0.6"/>
-    <rect x="${cx - 4}" y="${balloonBottom}" width="8" height="${size * 0.06}" rx="2" fill="rgba(148,163,184,0.4)"/>
-    <text x="${cx}" y="${balloonTop + balloonHeight / 2 + 8}" text-anchor="middle"
-      class="balloon-percent-text" fill="#e8eef7" font-size="${size * 0.14}" font-weight="800">${fillPercent}%</text>
-    ${progress.estimatedMl !== null ? `<text x="${cx}" y="${balloonTop + balloonHeight / 2 + size * 0.12}" text-anchor="middle" class="balloon-volume-text" fill="#94a3b8" font-size="${size * 0.06}">~${(progress.estimatedMl / 1000).toFixed(1)} L</text>` : ""}
+
+    <!-- Balloon outline (accent) -->
+    <path d="${balloonPath}" fill="none" stroke="${stepColor}" stroke-width="2" stroke-opacity="0.5"/>
+
+    <!-- Percentage text -->
+    <text x="${cx}" y="${balloonTop + balloonH * 0.45}" text-anchor="middle"
+      class="balloon-percent-text" fill="#e8eef7" font-size="${W * 0.16}" font-weight="800">${fillPercent}%</text>
+    ${progress.estimatedMl !== null ? `<text x="${cx}" y="${balloonTop + balloonH * 0.45 + W * 0.1}" text-anchor="middle" class="balloon-volume-text" fill="#94a3b8" font-size="${W * 0.07}">~${(progress.estimatedMl / 1000).toFixed(1)} L</text>` : ""}
   </svg>`;
 }
 
