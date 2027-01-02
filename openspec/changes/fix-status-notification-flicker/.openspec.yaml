@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2027-01-02
+goal: Stop notification/poll readiness flicker while preserving fresh-poll
+  requirements and latest-notification actuator safeguards.

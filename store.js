@@ -1,4 +1,4 @@
-import { assertValidWorkspace } from "./model.js?v=0.2.1";
+import { assertValidWorkspace } from "./model.js?v=0.2.2";
 
 const DATABASE_NAME = "volcano-walking-skeleton";
 const STORE_NAME = "workspace";
