@@ -1,18 +1,18 @@
-import { CalibrationSession } from "./calibration.js?v=0.3.0";
-import { CalibrationRepository } from "./calibration-store.js?v=0.3.0";
-import { BleDiagnostics } from "./ble-diagnostics.js?v=0.3.0";
-import { canPollIdleStatus, createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "./connection-health.js?v=0.3.0";
-import { VolcanoControl } from "./control.js?v=0.3.0";
-import { PresetRunner } from "./execution.js?v=0.3.0";
-import { GitPresetSource, calculatePresetSchedule } from "./presets.js?v=0.3.0";
-import { APP_VERSION } from "./version.js?v=0.3.0";
-import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js?v=0.3.0";
-import { SettingsRepository } from "./settings-store.js?v=0.3.0";
-import { DeviceRepository } from "./device-store.js?v=0.3.0";
-import { VolcanoReadonlyClient } from "./volcano-ble.js?v=0.3.0";
-import { assertNoFault } from "./temperature.js?v=0.3.0";
-import { createHaptics, isHapticSupported } from "./haptics.js?v=0.3.0";
-import { createFillProgress, renderBalloonSvg, renderStepTimeline, renderPresetTimelineBar } from "./fill-progress.js?v=0.3.0";
+import { CalibrationSession } from "./calibration.js?v=0.3.1";
+import { CalibrationRepository } from "./calibration-store.js?v=0.3.1";
+import { BleDiagnostics } from "./ble-diagnostics.js?v=0.3.1";
+import { canPollIdleStatus, createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "./connection-health.js?v=0.3.1";
+import { VolcanoControl } from "./control.js?v=0.3.1";
+import { PresetRunner } from "./execution.js?v=0.3.1";
+import { GitPresetSource, calculatePresetSchedule } from "./presets.js?v=0.3.1";
+import { APP_VERSION } from "./version.js?v=0.3.1";
+import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js?v=0.3.1";
+import { SettingsRepository } from "./settings-store.js?v=0.3.1";
+import { DeviceRepository } from "./device-store.js?v=0.3.1";
+import { VolcanoReadonlyClient } from "./volcano-ble.js?v=0.3.1";
+import { assertNoFault } from "./temperature.js?v=0.3.1";
+import { createHaptics, isHapticSupported } from "./haptics.js?v=0.3.1";
+import { createFillProgress, renderBalloonSvg, renderStepTimeline, renderPresetTimelineBar } from "./fill-progress.js?v=0.3.1";
 
 const byId = id => document.getElementById(id);
 const IDLE_STATUS_POLL_MS = 2000;
@@ -383,23 +383,38 @@ function renderSchedule(schedule) {
   }).join("")}</ol>`;
 }
 
+function runnerStateLabel(snapshot) {
+  if (!snapshot) return "";
+  const current = state.live.currentTemperature ?? snapshot.currentTemperature;
+  const target = state.live.targetTemperature ?? snapshot.targetTemperature;
+  switch (snapshot.state) {
+    case "heating":
+      return current !== null && target !== null
+        ? `Heating: ${formatTemperature(current)} → ${formatTemperature(target)}`
+        : "Heating up…";
+    case "transition":
+      return current !== null && target !== null
+        ? `Heating: ${formatTemperature(current)} → ${formatTemperature(target)}`
+        : "Switching temperature…";
+    case "filling":
+      return `Filling step ${(snapshot.stepIndex ?? 0) + 1} of ${currentSchedule()?.steps.length ?? "?"}…`;
+    case "stopping": return "Stopping…";
+    case "stopped": return "Stopped";
+    case "aborted": return "Aborted — verify device";
+    case "unknown": return "State unknown — verify device";
+    case "complete": return "Target reached";
+    default: return snapshot.message ?? "";
+  }
+}
+
 function renderRunProgress(snapshot) {
   const schedule = currentSchedule();
   const profile = activeProfile();
   const progress = createFillProgress({ schedule, snapshot, profile });
-  const stateLabel = {
-    heating: "Heating up…",
-    filling: "Filling balloon…",
-    transition: "Switching temperature…",
-    stopping: "Stopping…",
-    stopped: "Stopped",
-    aborted: "Aborted — verify device",
-    unknown: "State unknown — verify device",
-    complete: "Target reached"
-  }[snapshot.state] ?? snapshot.message;
+  const stateLabel = runnerStateLabel(snapshot);
 
   return `<div class="balloon-hero">
-    ${renderBalloonSvg(progress, { size: 220 })}
+    ${renderBalloonSvg(progress, { size: 170 })}
     <p class="balloon-hero-state" id="run-state-message">${escapeHtml(stateLabel)}</p>
     <p class="balloon-hero-time" id="run-progress-text">${formatDuration(snapshot.elapsedMs)} / ${formatDuration(snapshot.totalDurationMs)}</p>
     ${renderStepTimeline(progress.steps)}
@@ -416,7 +431,7 @@ function renderBalloonHeroIdle() {
   const progress = createFillProgress({ schedule, snapshot: fakeSnapshot, profile });
 
   return `<div class="balloon-hero balloon-hero-idle">
-    ${renderBalloonSvg(progress, { size: 200 })}
+    ${renderBalloonSvg(progress, { size: 150 })}
     <p class="balloon-hero-label">${preset && profile ? `Ready to fill · ${escapeHtml(preset.name)}` : "Select a preset and calibration to begin"}</p>
     ${schedule ? renderStepTimeline(progress.steps, { showLabels: true }) : ""}
   </div>`;
@@ -743,7 +758,7 @@ function updateLiveRegions() {
   const pumpRequested = byId("manual-pump-requested");
   if (pumpRequested && status?.prjstat1) pumpRequested.textContent = status.prjstat1.pumpRequested ? "Yes" : "No";
   const runMessage = byId("run-state-message");
-  if (runMessage && runner) runMessage.textContent = runner.message;
+  if (runMessage && runner) runMessage.textContent = runnerStateLabel(runner);
   const progressText = byId("run-progress-text");
   if (progressText && runner) progressText.textContent = `${formatDuration(runner.elapsedMs)} / ${formatDuration(runner.totalDurationMs)}`;
   const balloonFills = document.querySelectorAll(".balloon-fill-rect");
@@ -751,14 +766,15 @@ function updateLiveRegions() {
     const schedule = currentSchedule();
     const profile = activeProfile();
     const progress = createFillProgress({ schedule, snapshot: runner, profile });
-    const size = 220;
-    const balloonTop = size * 0.08;
-    const balloonBottom = size * 0.80;
-    const balloonHeight = balloonBottom - balloonTop;
-    const fillY = balloonBottom - (balloonHeight * progress.targetRatio);
+    const size = 170;
+    const H = size * 1.7;
+    const balloonTop = H * 0.06;
+    const balloonBottom = H * 0.70;
+    const balloonH = balloonBottom - balloonTop;
+    const fillY = balloonBottom - (balloonH * progress.targetRatio);
     balloonFills.forEach(fill => {
       fill.setAttribute("y", String(fillY));
-      fill.setAttribute("height", String(balloonBottom - fillY + 10));
+      fill.setAttribute("height", String(balloonBottom - fillY + 5));
     });
     document.querySelectorAll(".balloon-percent-text").forEach(text => {
       text.textContent = `${progress.displayPercent}%`;
