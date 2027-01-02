@@ -154,7 +154,7 @@ test("app views preserve timing settings, diagnostic copying, and version inform
 
   await import("../app.js");
   await flush();
-  assert.match(dom.elements.get("main-content").innerHTML, /Ready when you are/);
+  assert.match(dom.elements.get("main-content").innerHTML, /Fill your balloon/);
   assert.match(dom.elements.get("main-content").innerHTML, /Program 1/);
   assert.equal(dom.elements.get("app-version").textContent, `App v${APP_VERSION}`);
   assert.equal(bluetoothCalls, 0);
@@ -162,9 +162,8 @@ test("app views preserve timing settings, diagnostic copying, and version inform
   assert.match(dom.elements.get("main-content").innerHTML, /6.6 s base \+ 0.5 s top-up/);
   assert.match(dom.elements.get("main-content").innerHTML, /7.1 s/);
   assert.match(dom.elements.get("main-content").innerHTML, /35.5 s/);
-  assert.match(dom.elements.get("main-content").innerHTML, /not a measured deflation rate/);
 
-  for (const [view, expected] of [["presets", "Preset library"], ["calibrate", "Balloon calibration"], ["manual", "Manual control"], ["device", "Device &amp; privacy"], ["run", "Ready when you are"]]) {
+  for (const [view, expected] of [["presets", "Preset library"], ["calibrate", "Balloon calibration"], ["manual", "Manual control"], ["device", "Device &amp; privacy"], ["run", "Fill your balloon"]]) {
     dom.handlers.click({ target: { closest: () => ({ dataset: { action: "navigate", view } }) } });
     await flush();
     assert.match(dom.elements.get("main-content").innerHTML, new RegExp(expected));
@@ -208,7 +207,7 @@ test("app views preserve timing settings, diagnostic copying, and version inform
     preventDefault: () => {}
   });
   await flush();
-  assert.deepEqual(indexedDb.values.get("settings"), { deflationCompensationMs: 800, lastPresetId: null });
+  assert.deepEqual(indexedDb.values.get("settings"), { deflationCompensationMs: 800, lastPresetId: null, hapticFeedbackEnabled: true });
   assert.match(dom.elements.get("main-content").innerHTML, /value="0.8"/);
   assert.match(dom.elements.get("main-content").innerHTML, /6.6 s base \+ 0.8 s top-up/);
   assert.match(dom.elements.get("main-content").innerHTML, /7.4 s/);
@@ -220,7 +219,7 @@ test("app views preserve timing settings, diagnostic copying, and version inform
     preventDefault: () => {}
   });
   await flush();
-  assert.deepEqual(indexedDb.values.get("settings"), { deflationCompensationMs: 800, lastPresetId: null });
+  assert.deepEqual(indexedDb.values.get("settings"), { deflationCompensationMs: 800, lastPresetId: null, hapticFeedbackEnabled: true });
   assert.match(dom.elements.get("global-message").textContent, /whole-millisecond increments/);
   assert.deepEqual(requests, [`./presets.json?v=${APP_VERSION}`]);
 });

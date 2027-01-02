@@ -410,7 +410,7 @@ test("app preserves stale context, recovers stop, and executes the reviewed timi
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(Boolean(fake.state.prjstat1 & 0x2000), true, JSON.stringify({ writes: fake.writes, state: fake.state, message: dom.elements.get("global-message").textContent }));
   assert.equal(fake.state.target, 1800);
-  assert.match(dom.elements.get("main-content").innerHTML, /name="deflationCompensationSeconds"[^>]*disabled/);
+  assert.match(dom.elements.get("main-content").innerHTML, /Filling your balloon/);
 
   click("stop-active");
   await waitFor(() => (fake.state.prjstat1 & 0x3001) === 0, "reviewed run stop");
@@ -718,7 +718,7 @@ test("Manual actuators exclude preset and calibration starts and backgrounding s
   await confirmReviewedManual(dom, fake, "manual-pump-on", "Pump on confirmed.");
 
   clickAction(dom, "navigate", { view: "run" });
-  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Ready when you are"), "Run view during Manual activity");
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Fill your balloon"), "Run view during Manual activity");
   assert.match(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
   assert.match(dom.elements.get("main-content").innerHTML, /manually controlled heater or pump/);
   const writesBeforePreset = fake.writes.length;
@@ -839,7 +839,7 @@ test("idle keepalive prevents stale controls and foreground recovery remains rea
   assert.match(dom.elements.get("main-content").innerHTML, /The app will heat to the reference temperature/);
   assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /Connect the Volcano first/);
   clickAction(dom, "navigate", { view: "run" });
-  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Ready when you are"), "ready Run view");
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Fill your balloon"), "ready Run view");
   assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
 
   const readsBeforePoll = fake.reads.length;
@@ -869,7 +869,7 @@ test("idle keepalive prevents stale controls and foreground recovery remains rea
   assert.equal(dom.elements.get("connection-label").textContent, "Volcano connected");
   assert.deepEqual(fake.writes, []);
   clickAction(dom, "navigate", { view: "run" });
-  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Ready when you are"), "recovered Run view");
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Fill your balloon"), "recovered Run view");
   assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
   assert.deepEqual(fake.writes, []);
 });

@@ -1,5 +1,5 @@
-import { LOCAL_KEYS, readLocalValue, writeLocalValue } from "./store.js?v=0.2.1";
-import { DEFAULT_SETTINGS, assertValidSettings, normalizeSettings } from "./settings.js?v=0.2.1";
+import { LOCAL_KEYS, readLocalValue, writeLocalValue } from "./store.js?v=0.3.0";
+import { DEFAULT_SETTINGS, assertValidSettings, normalizeSettings } from "./settings.js?v=0.3.0";
 
 export class SettingsRepository {
   constructor({
@@ -31,6 +31,14 @@ export class SettingsRepository {
 
   async setLastPreset(lastPresetId) {
     const updated = { ...this.state, lastPresetId };
+    assertValidSettings(updated);
+    await this.writeValue(LOCAL_KEYS.settings, updated);
+    this.state = updated;
+    return this.snapshot();
+  }
+
+  async setHapticFeedbackEnabled(hapticFeedbackEnabled) {
+    const updated = { ...this.state, hapticFeedbackEnabled };
     assertValidSettings(updated);
     await this.writeValue(LOCAL_KEYS.settings, updated);
     this.state = updated;

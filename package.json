@@ -1,10 +1,10 @@
 {
   "name": "local-volcano",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node --check app.js && node --check model.js && node --check store.js && node --check device-store.js && node --check version.js && node --check settings.js && node --check settings-store.js && node --check ble-codec.js && node --check ble-queue.js && node --check ble-diagnostics.js && node --check connection-health.js && node --check volcano-ble.js && node --check presets.js && node --check timing.js && node --check calibration-store.js && node --check control.js && node --check temperature.js && node --check execution.js && node --check calibration.js && node --check scripts/sync-version.mjs",
+    "check": "node --check app.js && node --check model.js && node --check store.js && node --check device-store.js && node --check version.js && node --check settings.js && node --check settings-store.js && node --check ble-codec.js && node --check ble-queue.js && node --check ble-diagnostics.js && node --check connection-health.js && node --check volcano-ble.js && node --check presets.js && node --check timing.js && node --check calibration-store.js && node --check control.js && node --check temperature.js && node --check execution.js && node --check calibration.js && node --check haptics.js && node --check fill-progress.js && node --check scripts/sync-version.mjs",
     "test": "node --test tests/*.test.mjs",
     "version:sync": "node scripts/sync-version.mjs"
   }
