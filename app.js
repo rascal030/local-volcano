@@ -5,6 +5,7 @@ import { createConnectionHealth, isHealthyForStart, reduceConnectionHealth } fro
 import { VolcanoControl } from "./control.js";
 import { PresetRunner } from "./execution.js";
 import { GitPresetSource, calculatePresetSchedule } from "./presets.js";
+import { APP_VERSION } from "./version.js";
 import { VolcanoReadonlyClient } from "./volcano-ble.js";
 
 const byId = id => document.getElementById(id);
@@ -166,6 +167,8 @@ function handleError(error) {
 
 function renderHeader() {
   const health = state.connectionHealth;
+  const appVersion = byId("app-version");
+  if (appVersion) appVersion.textContent = `App v${APP_VERSION}`;
   const pill = byId("connection-pill");
   pill.classList.toggle("connected", health.status === "healthy");
   pill.classList.toggle("warning", health.status === "uncertain");
@@ -347,6 +350,7 @@ function renderDeviceView() {
     <section class="card"><div class="card-header"><h2>Volcano Hybrid</h2><button class="button button-secondary button-compact" data-action="toggle-connection" type="button">${state.connected ? "Disconnect" : "Connect"}</button></div>
       <p class="muted">Status source: ${escapeHtml(statusSource)}</p>
       <dl class="device-list">
+        <dt>App version</dt><dd>v${APP_VERSION}</dd>
         <dt>Model</dt><dd>${escapeHtml(state.identity.model ?? "—")}</dd>
         <dt>Serial</dt><dd>${escapeHtml(state.identity.serialNumber ?? "—")}</dd>
         <dt>Firmware</dt><dd>${escapeHtml(state.identity.firmware ?? "—")}</dd>

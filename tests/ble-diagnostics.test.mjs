@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { BleDiagnostics, sanitizeDiagnosticEvent } from "../ble-diagnostics.js";
 import { LOCAL_KEYS } from "../store.js";
+import { APP_VERSION } from "../version.js";
 
 function memoryStorage(initial = {}) {
   const values = new Map(Object.entries(initial));
@@ -87,6 +88,7 @@ test("report creation is synchronous, export is copyable JSON, and clear removes
   log.record({ generation: 1, stage: "connect", outcome: "success", privateValue: "SERIAL123" });
   const immediateReport = JSON.parse(log.createReport());
   assert.equal(immediateReport.schemaVersion, 1);
+  assert.equal(immediateReport.appVersion, APP_VERSION);
   assert.equal(immediateReport.events.length, 1);
   assert.equal(storage.values.has(LOCAL_KEYS.bleDiagnostics), false);
   const report = JSON.parse(await log.exportReport());
