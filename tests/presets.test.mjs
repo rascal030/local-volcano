@@ -18,6 +18,8 @@ test("bootstrap presets are valid and contain only public fields", async () => {
   const catalog = await bootstrapCatalog();
   assert.deepEqual(validatePresetCatalog(catalog), []);
   assert.equal(catalog.presets.length, 2);
+  assert.deepEqual(catalog.presets[0].steps.map(step => step.temperatureC), [175, 178, 181, 184, 187]);
+  assert.deepEqual(catalog.presets[0].steps.map(step => step.sharePercent), [20, 20, 20, 20, 20]);
 });
 
 test("unknown fields are rejected to prevent accidental private metadata in Git", async () => {
@@ -28,16 +30,17 @@ test("unknown fields are rejected to prevent accidental private metadata in Git"
 
 test("preset shares must total exactly 100 percent", async () => {
   const catalog = await bootstrapCatalog();
-  catalog.presets[0].steps[0].sharePercent = 20;
+  catalog.presets[0].steps[0].sharePercent = 21;
   assert.match(validatePresetCatalog(catalog).join(" "), /exactly 100\.00%/);
 });
 
 test("schedule uses cumulative rounding and preserves total active-fill time", async () => {
   const catalog = await bootstrapCatalog();
-  const schedule = calculatePresetSchedule(catalog.presets[0], 35000);
-  assert.deepEqual(schedule.steps.map(step => Math.round(step.durationMs / 1000)), [10, 10, 15]);
-  assert.equal(schedule.steps.at(-1).endMs, 35000);
-  assert.equal(schedule.steps.reduce((total, step) => total + step.durationMs, 0), 35000);
+  const schedule = calculatePresetSchedule(catalog.presets[0], 33000);
+  assert.deepEqual(schedule.steps.map(step => Math.round(step.durationMs / 1000)), [7, 7, 7, 7, 7]);
+  assert.deepEqual(schedule.steps.map(step => step.durationMs), [6600, 6600, 6600, 6600, 6600]);
+  assert.equal(schedule.steps.at(-1).endMs, 33000);
+  assert.equal(schedule.steps.reduce((total, step) => total + step.durationMs, 0), 33000);
 });
 
 test("Git source downloads and validates the bootstrap catalog", async () => {

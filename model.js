@@ -14,9 +14,11 @@ export function createDefaultWorkspace() {
       id: "program-1",
       name: "Program 1",
       steps: [
-        { temperatureC: 175, sharePercent: 28.57 },
-        { temperatureC: 180, sharePercent: 28.57 },
-        { temperatureC: 185, sharePercent: 42.86 }
+        { temperatureC: 175, sharePercent: 20 },
+        { temperatureC: 178, sharePercent: 20 },
+        { temperatureC: 181, sharePercent: 20 },
+        { temperatureC: 184, sharePercent: 20 },
+        { temperatureC: 187, sharePercent: 20 }
       ]
     },
     calibration: {
@@ -24,7 +26,7 @@ export function createDefaultWorkspace() {
       balloonName: "5 L balloon",
       nominalCapacityMl: 5000,
       referenceTemperatureC: 180,
-      fullFillMs: 35000
+      fullFillMs: 33000
     },
     metadata: {
       temperatureUnit: "C"
