@@ -76,6 +76,7 @@ export class VolcanoReadonlyClient {
     this.timers = timers;
     this.device = null;
     this.services = null;
+    this.characteristics = null;
     this.queue = null;
     this.generation = initialGeneration;
     this.gattListener = null;
@@ -120,6 +121,7 @@ export class VolcanoReadonlyClient {
     const generation = ++this.generation;
     const queue = this.createQueue(generation);
     this.queue = queue;
+    this.characteristics = null;
     this.status = { prjstat1: null, prjstat2: null };
 
     try {
@@ -141,6 +143,20 @@ export class VolcanoReadonlyClient {
       const targetTemperature = await this.getCharacteristic(controlService, VOLCANO_UUIDS.targetTemperature, queue, generation, "discovery.targetTemperature");
       const prjstat1 = await this.getCharacteristic(statusService, VOLCANO_UUIDS.prjstat1, queue, generation, "discovery.prjstat1");
       const prjstat2 = await this.getCharacteristic(statusService, VOLCANO_UUIDS.prjstat2, queue, generation, "discovery.prjstat2");
+      const heaterOn = await this.getCharacteristic(controlService, VOLCANO_UUIDS.heaterOn, queue, generation, "discovery.heaterOn");
+      const heaterOff = await this.getCharacteristic(controlService, VOLCANO_UUIDS.heaterOff, queue, generation, "discovery.heaterOff");
+      const pumpOn = await this.getCharacteristic(controlService, VOLCANO_UUIDS.pumpOn, queue, generation, "discovery.pumpOn");
+      const pumpOff = await this.getCharacteristic(controlService, VOLCANO_UUIDS.pumpOff, queue, generation, "discovery.pumpOff");
+      this.characteristics = {
+        currentTemperature,
+        target: targetTemperature,
+        prjstat1,
+        prjstat2,
+        heaterOn,
+        heaterOff,
+        pumpOn,
+        pumpOff
+      };
 
       const identity = await this.readIdentity(statusService, queue, generation);
       this.assertGeneration(generation);
@@ -176,11 +192,12 @@ export class VolcanoReadonlyClient {
   }
 
   getControlServices() {
-    if (!this.connected || !this.services || !this.queue) {
+    if (!this.connected || !this.services || !this.characteristics || !this.queue) {
       throw new Error("Volcano is not connected.");
     }
     return {
       ...this.services,
+      characteristics: { ...this.characteristics },
       queue: this.queue,
       generation: this.generation,
       diagnostics: this.diagnostics
@@ -250,6 +267,7 @@ export class VolcanoReadonlyClient {
 
   cleanup() {
     this.services = null;
+    this.characteristics = null;
     for (const { characteristic, listener } of this.listeners) {
       characteristic.removeEventListener("characteristicvaluechanged", listener);
     }

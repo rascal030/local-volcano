@@ -11,6 +11,7 @@ A local-first, static Web Bluetooth app for the Storz & Bickel Volcano Hybrid. T
 - Preset execution with pump pauses during temperature transitions.
 - Monotonic active-fill timing, cumulative millisecond rounding, and estimated schedule previews.
 - Generation-scoped serialization for GATT discovery, reads, writes, and notification setup, with complete status snapshots and confirmation polling.
+- Connection-scoped discovery of all required characteristics before notifications, shared with control instead of being repeated during initialization.
 - Queued-timeout cancellation, in-flight timeout invalidation, and late-result suppression so cancelled routine writes cannot execute later.
 - Explicit connection health and freshness indicators, last-confirmed stale session context, and generation-checked callbacks.
 - Explicit reconnect and Stop recovery, with no automatic reconnection, actuator retry, or sequence resumption.
@@ -45,6 +46,7 @@ Heat-up and transition time are excluded from the displayed active-fill duration
 - Dedicated heater/pump on/off characteristics; no toggle commands and no PRJSTAT writes.
 - Target writes use the confirmed four-byte little-endian encoding.
 - All application-issued GATT operations share one serialized queue per connection generation and are polled for confirmation instead of assuming an immediate status update.
+- Control reuses the client’s discovered characteristics. If a direct control caller supplies none, each missing discovery receives its own queue entry and timeout rather than all eight sharing one five-second initialization budget.
 - A timeout cancels work that has not started. An in-flight timeout taints the generation, blocks routine work, and suppresses late results; only explicit safe-stop or recovery operations may continue.
 - Stop always commands pump off and heater off, even when the UI believes they are already off or a runner is idle.
 - Unconfirmed stops produce an explicit physical-verification warning.
@@ -59,9 +61,9 @@ Heat-up and transition time are excluded from the displayed active-fill duration
 ## Project layout
 
 - `app.js`, `index.html`, `styles.css` — responsive interface and view state.
-- `volcano-ble.js`, `ble-codec.js` — discovery, read-only transport, notifications, and decoding.
+- `volcano-ble.js`, `ble-codec.js` — granular discovery, connection-scoped characteristic reuse, read-only transport, notifications, and decoding.
 - `ble-queue.js` — generation-scoped GATT serialization, timeout invalidation, and late-result suppression.
-- `control.js` — actuator commands, complete status snapshots, and confirmation.
+- `control.js` — shared/missing characteristic initialization, actuator commands, complete status snapshots, and confirmation.
 - `connection-health.js` — pure connection health and freshness transitions.
 - `ble-diagnostics.js`, `store.js`, `calibration-store.js` — sanitized diagnostics, IndexedDB persistence, and legacy migration.
 - `presets.js`, `presets.json` — public catalog validation, source abstraction, and schedule calculation.
@@ -77,16 +79,17 @@ npm test
 npm run check
 ```
 
-The suite covers preset privacy validation, schedule rounding, calibration persistence and migration, active-fill clocks, BLE discovery options, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction and retention, Stop recovery, background aborts, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
+The suite covers preset privacy validation, schedule rounding, calibration persistence and migration, active-fill clocks, BLE discovery options, per-discovery initialization timeouts, connection-scoped discovery reuse without duplicates, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction and retention, Stop recovery, background aborts, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
 
 ## OpenSpec backlog
 
 Active planning changes, in recommended implementation order:
 
-1. [BLE connection recovery](openspec/changes/harden-ble-connection-recovery/proposal.md) — serialized GATT work, late-timeout prevention, truthful connection state, safe recovery, and [sanitized diagnostics](openspec/changes/harden-ble-connection-recovery/tasks.md).
-2. [Estimated fill visualization](openspec/changes/add-estimated-fill-visualization/proposal.md) — target-fill animation, program-step progress, optional estimated liters, and [implementation tasks](openspec/changes/add-estimated-fill-visualization/tasks.md).
+1. [BLE initialization timeout](openspec/changes/fix-ble-initialization-timeout/proposal.md) — granular characteristic discovery, connection-scoped reuse, and [regression tasks](openspec/changes/fix-ble-initialization-timeout/tasks.md) for the reported iPhone `initialize` timeout.
+2. [BLE connection recovery](openspec/changes/harden-ble-connection-recovery/proposal.md) — serialized GATT work, late-timeout prevention, truthful connection state, safe recovery, and [sanitized diagnostics](openspec/changes/harden-ble-connection-recovery/tasks.md).
+3. [Estimated fill visualization](openspec/changes/add-estimated-fill-visualization/proposal.md) — target-fill animation, program-step progress, optional estimated liters, and [implementation tasks](openspec/changes/add-estimated-fill-visualization/tasks.md).
 
-Review each change’s tasks for current progress. Connection recovery comes first because animation and estimates are misleading when device state is uncertain; physical acceptance remains separately tracked and is never inferred from mocked tests.
+Review each change’s tasks for current progress. Animation and estimates remain misleading when device state is uncertain; physical acceptance is separately tracked and is never inferred from mocked tests.
 
 ```sh
 OPENSPEC_TELEMETRY=0 npx --yes @fission-ai/openspec validate --strict --all
@@ -133,6 +136,7 @@ On iOS, discovery intentionally mirrors the official S&B app: short `S&B` name f
 ### 4. BLE recovery and diagnostics
 
 - Compare Mac and iPhone/Bluefy using the same preset, balloon, and foreground conditions; record exact errors and operation timings.
+- Verify setup completes without the former aggregate `initialize` timeout. Normal client setup records characteristic-specific `discovery.*` stages; if the failure persists, export a fresh sanitized report rather than assuming the issue is fixed.
 - Record app, iOS, Bluefy, and Volcano firmware versions plus other clients, distance, Auto-Lock, and visibility transitions. Do not commit those device-specific records to Git.
 - In Device → BLE diagnostics, review the sanitized events and manually copy/export the report. Confirm clearing removes only diagnostic events, not calibration or presets.
 - Verify that notification-only values are labeled non-complete and that Start is disabled while status is stale or uncertain.

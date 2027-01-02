@@ -17,7 +17,7 @@ function temperature(value) {
   return uint16(Math.round(value * 10));
 }
 
-function createHarness({ timeoutMs = 100, confirmTimeoutMs = 20, deferWrite = null, confirmWrites = true, initiallyActive = false, failRead = null, diagnostics = null } = {}) {
+function createHarness({ timeoutMs = 100, confirmTimeoutMs = 20, deferWrite = null, confirmWrites = true, initiallyActive = false, failRead = null, diagnostics = null, discoveryDelayMs = 0, characteristics: suppliedCharacteristics = null } = {}) {
   const state = {
     target: 180,
     current: 180,
@@ -31,6 +31,7 @@ function createHarness({ timeoutMs = 100, confirmTimeoutMs = 20, deferWrite = nu
   let failedRead = failRead;
   let activeReads = 0;
   let maxActiveReads = 0;
+  let discoveryCount = 0;
   const writeGate = new Promise(resolve => { releaseWrite = resolve; });
 
   function characteristic(name) {
@@ -91,10 +92,19 @@ function createHarness({ timeoutMs = 100, confirmTimeoutMs = 20, deferWrite = nu
     [VOLCANO_UUIDS.prjstat1, characteristic("prjstat1")],
     [VOLCANO_UUIDS.prjstat2, characteristic("prjstat2")]
   ]);
-  const service = { getCharacteristic: async uuid => characteristics.get(uuid) };
+  const service = {
+    getCharacteristic: async uuid => {
+      discoveryCount += 1;
+      if (discoveryDelayMs > 0) {
+        await new Promise(resolve => setTimeout(resolve, discoveryDelayMs));
+      }
+      return characteristics.get(uuid);
+    }
+  };
   const control = new VolcanoControl({
     controlService: service,
     statusService: service,
+    characteristics: suppliedCharacteristics ?? {},
     timeoutMs,
     confirmTimeoutMs,
     diagnostics,
@@ -106,6 +116,7 @@ function createHarness({ timeoutMs = 100, confirmTimeoutMs = 20, deferWrite = nu
     writes,
     releaseWrite,
     getMaxActiveReads: () => maxActiveReads,
+    getDiscoveryCount: () => discoveryCount,
     clearFailRead: () => { failedRead = null; }
   };
 }
@@ -152,6 +163,29 @@ test("commands are serialized", async () => {
   harness.releaseWrite();
   await Promise.all([pump, heater]);
   assert.deepEqual(harness.writes, ["pumpOn", "heaterOn"]);
+});
+
+test("initialization timeout applies per discovery instead of the aggregate batch", async () => {
+  const harness = createHarness({ timeoutMs: 100, discoveryDelayMs: 20 });
+  const characteristics = await harness.control.getReady();
+  assert.equal(Object.keys(characteristics).length, 8);
+  assert.equal(harness.getDiscoveryCount(), 8);
+  assert.equal(harness.control.queue.state, "active");
+  const status = await harness.control.readStatus();
+  assert.equal(status.complete, true);
+});
+
+test("initialization discovers only characteristics missing from the supplied map", async () => {
+  const target = {};
+  const events = [];
+  const harness = createHarness({ characteristics: { target }, diagnostics: { record: event => events.push(event) } });
+  const characteristics = await harness.control.getReady();
+  assert.equal(characteristics.target, target);
+  assert.equal(Object.keys(characteristics).length, 8);
+  assert.equal(harness.getDiscoveryCount(), 7);
+  assert.equal(harness.control.queue.state, "active");
+  assert.equal(events.some(event => event.stage === "initialize"), false);
+  assert.equal(events.some(event => event.stage === "initialize.heaterOn" && event.outcome === "success"), true);
 });
 
 test("command timeout is surfaced", async () => {

@@ -36,6 +36,7 @@ export class VolcanoControl {
     queue = null,
     generation = 1,
     diagnostics = null,
+    characteristics = {},
     timeoutMs = 5000,
     confirmTimeoutMs = 2000,
     confirmPollMs = 100,
@@ -47,6 +48,7 @@ export class VolcanoControl {
     this.statusService = statusService;
     this.generation = generation;
     this.diagnostics = diagnostics;
+    this.characteristics = { ...(characteristics ?? {}) };
     this.timeoutMs = timeoutMs;
     this.confirmTimeoutMs = confirmTimeoutMs;
     this.confirmPollMs = confirmPollMs;
@@ -65,24 +67,32 @@ export class VolcanoControl {
 
   getReady() {
     if (!this.ready) {
-      this.ready = this.queue.run("initialize", () => this.initialize(this.controlService, this.statusService), {
-        timeoutMs: this.timeoutMs
-      });
+      this.ready = this.initialize(this.controlService, this.statusService);
       this.ready.catch(() => {});
     }
     return this.ready;
   }
 
   async initialize(controlService, statusService) {
-    const target = await controlService.getCharacteristic(VOLCANO_UUIDS.targetTemperature);
-    const heaterOn = await controlService.getCharacteristic(VOLCANO_UUIDS.heaterOn);
-    const heaterOff = await controlService.getCharacteristic(VOLCANO_UUIDS.heaterOff);
-    const pumpOn = await controlService.getCharacteristic(VOLCANO_UUIDS.pumpOn);
-    const pumpOff = await controlService.getCharacteristic(VOLCANO_UUIDS.pumpOff);
-    const currentTemperature = await controlService.getCharacteristic(VOLCANO_UUIDS.currentTemperature);
-    const prjstat1 = await statusService.getCharacteristic(VOLCANO_UUIDS.prjstat1);
-    const prjstat2 = await statusService.getCharacteristic(VOLCANO_UUIDS.prjstat2);
-    return { target, heaterOn, heaterOff, pumpOn, pumpOff, currentTemperature, prjstat1, prjstat2 };
+    const definitions = [
+      ["target", controlService, VOLCANO_UUIDS.targetTemperature],
+      ["heaterOn", controlService, VOLCANO_UUIDS.heaterOn],
+      ["heaterOff", controlService, VOLCANO_UUIDS.heaterOff],
+      ["pumpOn", controlService, VOLCANO_UUIDS.pumpOn],
+      ["pumpOff", controlService, VOLCANO_UUIDS.pumpOff],
+      ["currentTemperature", controlService, VOLCANO_UUIDS.currentTemperature],
+      ["prjstat1", statusService, VOLCANO_UUIDS.prjstat1],
+      ["prjstat2", statusService, VOLCANO_UUIDS.prjstat2]
+    ];
+    const characteristics = { ...this.characteristics };
+    for (const [name, service, characteristicUuid] of definitions) {
+      if (characteristics[name]) continue;
+      characteristics[name] = await this.queue.run(`initialize.${name}`, () => service.getCharacteristic(characteristicUuid), {
+        timeoutMs: this.timeoutMs
+      });
+    }
+    this.characteristics = characteristics;
+    return characteristics;
   }
 
   async enqueue(stage, operation, { kind = "routine", allowWhenUncertain = false } = {}) {
