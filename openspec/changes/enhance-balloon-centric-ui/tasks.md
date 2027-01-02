@@ -39,7 +39,7 @@
 - [x] 6.2 Update `tests/app-smoke.test.mjs` text expectations ("Fill your balloon") and settings object equality.
 - [x] 6.3 Update `tests/app-recovery.test.mjs` to remove timing-input-during-run assertion (replaced by balloon hero).
 - [x] 6.4 Run `npm test` (110/110 pass), `npm run check`, `git diff --check`.
-- [ ] 6.5 Run `OPENSPEC_TELEMETRY=0 npx --yes @fission-ai/openspec validate --strict --all`.
+- [x] 6.5 Run `OPENSPEC_TELEMETRY=0 npx --yes @fission-ai/openspec validate --strict --all` (10/10 pass).
 
 ## 7. Documentation and release
 
