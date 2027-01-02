@@ -19,7 +19,7 @@ function element(id = "") {
 function createDom() {
   const ids = [
     "connection-pill", "connection-label", "connect-button", "global-stop-button",
-    "global-message", "main-content", "toast", "start-modal", "start-modal-content", "confirm-action-button", "app-version"
+    "global-message", "main-content", "toast", "start-modal", "start-modal-content", "confirm-action-button", "app-version", "manual-status-source", "device-status-source"
   ];
   const elements = new Map(ids.map(id => [id, element(id)]));
   const navButtons = ["run", "presets", "calibrate", "manual", "device"].map(view => {
