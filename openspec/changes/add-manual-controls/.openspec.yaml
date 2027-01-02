@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2027-01-02
+goal: Add explicit direct target, heater, and pump controls with review,
+  mutual exclusion, persistent Stop, and background safeguards.

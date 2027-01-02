@@ -33,6 +33,7 @@
       <button class="tab-button active" data-action="navigate" data-view="run" type="button"><span aria-hidden="true">▶</span> Run</button>
       <button class="tab-button" data-action="navigate" data-view="presets" type="button"><span aria-hidden="true">▤</span> Presets</button>
       <button class="tab-button" data-action="navigate" data-view="calibrate" type="button"><span aria-hidden="true">◎</span> Calibrate</button>
+      <button class="tab-button" data-action="navigate" data-view="manual" type="button"><span aria-hidden="true">✋</span> Manual</button>
       <button class="tab-button" data-action="navigate" data-view="device" type="button"><span aria-hidden="true">⌁</span> Device</button>
     </nav>
 
@@ -50,7 +51,7 @@
       <div id="start-modal-content"></div>
       <div class="modal-actions">
         <button class="button button-secondary" data-action="cancel-start" type="button">Cancel</button>
-        <button class="button button-danger" data-action="confirm-start" type="button">Start heater &amp; pump</button>
+        <button class="button button-danger" id="confirm-action-button" data-action="confirm-start" type="button">Start heater &amp; pump</button>
       </div>
     </section>
   </div>

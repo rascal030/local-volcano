@@ -10,6 +10,7 @@ import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js";
 import { SettingsRepository } from "./settings-store.js";
 import { DeviceRepository } from "./device-store.js";
 import { VolcanoReadonlyClient } from "./volcano-ble.js";
+import { assertNoFault } from "./temperature.js";
 
 const byId = id => document.getElementById(id);
 const state = {
@@ -35,6 +36,9 @@ const state = {
   calibrationDraft: null,
   pendingCalibration: null,
   pendingStart: null,
+  pendingManualCommand: null,
+  manualCommandRunning: false,
+  manualTargetC: null,
   connected: false,
   connecting: false,
   connectionAttemptCounter: 0,
@@ -118,6 +122,31 @@ function hasFreshCompleteStatus() {
   return isHealthyForStart(state.connectionHealth) && state.live.status?.complete === true;
 }
 
+function sequenceWorkflowActive() {
+  const runnerState = state.runner?.state ?? state.runnerSnapshot?.state;
+  const calibrationState = state.calibrationSession?.state ?? state.calibrationSnapshot?.state;
+  return Boolean(
+    state.runner?.active ||
+    state.calibrationSession?.active ||
+    ["stopping", "unknown"].includes(runnerState) ||
+    ["stopping", "unknown"].includes(calibrationState)
+  );
+}
+
+function manualReady({ ignorePendingReview = false } = {}) {
+  return Boolean(
+    state.connected &&
+    state.control &&
+    !state.connecting &&
+    hasFreshCompleteStatus() &&
+    !sequenceWorkflowActive() &&
+    !state.pendingStart &&
+    !state.pendingCalibration &&
+    !state.manualCommandRunning &&
+    (ignorePendingReview || !state.pendingManualCommand)
+  );
+}
+
 async function flushDiagnostics() {
   try {
     await state.diagnostics.flush();
@@ -152,8 +181,41 @@ function currentSchedule() {
   }
 }
 
+function presetStartReady({ ignorePendingReview = false } = {}) {
+  return Boolean(
+    state.connected &&
+    state.control &&
+    !state.connecting &&
+    hasFreshCompleteStatus() &&
+    selectedPreset() &&
+    activeProfile() &&
+    currentSchedule() &&
+    !sequenceWorkflowActive() &&
+    !state.pendingCalibration &&
+    !state.pendingManualCommand &&
+    !state.manualCommandRunning &&
+    (ignorePendingReview || !state.pendingStart) &&
+    !activeActuators(state.live.status)
+  );
+}
+
+function calibrationStartReady() {
+  return Boolean(
+    state.connected &&
+    state.control &&
+    !state.connecting &&
+    hasFreshCompleteStatus() &&
+    !sequenceWorkflowActive() &&
+    !state.pendingStart &&
+    !state.pendingManualCommand &&
+    !state.pendingCalibration &&
+    !state.manualCommandRunning &&
+    !activeActuators(state.live.status)
+  );
+}
+
 function timingEditLocked() {
-  return Boolean(state.pendingStart) || Boolean(state.runner?.active) || ["stopping", "unknown"].includes(state.runner?.state) || Boolean(state.calibrationSession?.active) || ["stopping", "unknown"].includes(state.calibrationSession?.state);
+  return Boolean(state.pendingStart) || Boolean(state.pendingManualCommand) || state.manualCommandRunning || Boolean(state.runner?.active) || ["stopping", "unknown"].includes(state.runner?.state) || Boolean(state.calibrationSession?.active) || ["stopping", "unknown"].includes(state.calibrationSession?.state);
 }
 
 function showToast(message) {
@@ -199,7 +261,7 @@ function renderHeader() {
   const stopping = state.runner?.state === "stopping" || state.calibrationSession?.state === "stopping";
   const activeStop = state.runner?.active || state.calibrationSession?.active;
   const deviceActive = activeActuators(state.live.status) || activeActuators(state.lastConfirmedSession?.live?.status);
-  const needsStop = activeStop || stopping || deviceActive || health.status === "uncertain" || Boolean(state.lastConfirmedSession) || state.runner?.state === "unknown" || state.calibrationSession?.state === "unknown";
+  const needsStop = activeStop || stopping || state.manualCommandRunning || deviceActive || health.status === "uncertain" || Boolean(state.lastConfirmedSession) || state.runner?.state === "unknown" || state.calibrationSession?.state === "unknown";
   globalStop.hidden = !needsStop;
   globalStop.disabled = stopping || state.connecting;
   globalStop.textContent = stopping ? "Stopping…" : state.control ? "Stop" : "Recovery";
@@ -263,7 +325,7 @@ function renderTimingSettings(schedule) {
       <button class="button button-secondary" type="submit" ${locked ? "disabled" : ""}>Save timing</button>
     </form>
     <p class="muted">${stepCount ? `Adds ${formatDuration(compensationMs)} to each of ${stepCount} steps · ${formatDuration(totalCompensationMs)} total top-up.` : "Select a preset to calculate the total top-up."}</p>
-    ${locked ? `<p class="muted">Timing edits are locked during Start review, execution, calibration, or uncertain device state.</p>` : ""}
+    ${locked ? `<p class="muted">Timing edits are locked during Start or Manual review, Manual commands, execution, calibration, or uncertain device state.</p>` : ""}
     <p class="callout callout-warning">The default is a starting point, not a measured deflation rate. Extra pump time can overfill the balloon; adjust only with supervision and stop if the endpoint seems excessive.</p>
   </section>`;
 }
@@ -273,7 +335,7 @@ function renderRunView() {
   const profile = activeProfile();
   const schedule = currentSchedule();
   const snapshot = state.runnerSnapshot;
-  const canStart = state.connected && hasFreshCompleteStatus() && state.control && preset && profile && schedule && !snapshot?.active && !["stopping", "unknown"].includes(snapshot?.state) && !state.calibrationSession?.active && !state.connecting;
+  const canStart = presetStartReady();
   return `<div class="section-heading"><div><span class="eyebrow">Balloon workflow</span><h2>Ready when you are</h2><p>Calibrated base plus local top-up; heat-up transitions are excluded.</p></div><span class="badge badge-neutral">Local BLE</span></div>
     ${renderRecoveryContext()}
     <div class="metrics-grid">
@@ -287,6 +349,7 @@ function renderRunView() {
         <label class="field">Balloon calibration<select class="select" id="run-profile">${optionItems(state.calibrationState.profiles, state.calibrationState.activeProfileId, "id", "name")}</select></label>
       </div>
       ${renderTimingSettings(schedule)}
+      ${activeActuators(state.live.status) && !sequenceWorkflowActive() ? `<p class="callout callout-warning">A manually controlled heater or pump is active. Stop it and confirm both are off before starting a preset.</p>` : ""}
       ${!profile ? `<p class="callout callout-warning">Calibrate a balloon before running a preset. <button class="button button-secondary button-compact" data-action="navigate" data-view="calibrate" type="button">Open Calibrate</button></p>` : ""}
       ${schedule ? renderSchedule(schedule) : `<div class="empty-state">${state.catalog.length ? "Loading schedule…" : "No presets available."}</div>`}
       ${snapshot?.active || ["stopping", "unknown"].includes(snapshot?.state) ? renderRunProgress(snapshot) : `<div class="button-row"><button class="button button-start" data-action="request-start" type="button" ${canStart ? "" : "disabled"}>Review &amp; start</button></div>`}
@@ -349,10 +412,50 @@ function renderCalibrateView() {
         <label class="field field-full">Balloon name<input class="input" name="name" required maxlength="80" value="${escapeHtml(draft?.name ?? "")}" placeholder="e.g. 5 L easy valve"></label>
         <label class="field">Nominal capacity (mL)<input class="input" name="capacity" type="number" min="1" step="1" required value="${escapeHtml(draft?.nominalCapacityMl ?? 5000)}"></label>
         <label class="field">Reference temperature (°C)<input class="input" name="referenceTemperature" type="number" min="40" max="230" step="1" required value="${escapeHtml(draft?.referenceTemperatureC ?? 180)}"></label>
-        <div class="field-full"><button class="button button-primary" type="submit" ${state.connected && hasFreshCompleteStatus() && state.control && !state.runner?.active ? "" : "disabled"}>Heat for calibration</button></div>
+        <div class="field-full"><button class="button button-primary" type="submit" ${calibrationStartReady() ? "" : "disabled"}>Heat for calibration</button></div>
       </form>
+      ${activeActuators(state.live.status) && !sequenceWorkflowActive() ? `<p class="callout callout-warning">Stop the manually controlled heater and pump before calibrating.</p>` : ""}
       <p class="callout">Connect the Volcano first. The app will heat to the reference temperature, wait for your fill command, then wait for “Balloon full”.</p>
     </section>` : ""}`;
+}
+
+function renderManualView() {
+  const status = state.live.status;
+  const ready = manualReady();
+  const targetValue = state.manualTargetC ?? state.live.targetTemperature ?? 180;
+  const unavailableReason = !state.connected
+    ? "Connect with a fresh, healthy status to enable Manual controls."
+    : sequenceWorkflowActive()
+      ? "Stop the active preset or calibration before using Manual controls."
+      : state.manualCommandRunning
+        ? "Waiting for the current Manual command to be confirmed."
+        : !hasFreshCompleteStatus()
+          ? "Refresh status or reconnect before using Manual controls."
+          : "";
+  return `<div class="section-heading"><div><span class="eyebrow">Supervised direct control</span><h2>Manual control</h2><p>Direct target, heater, and pump commands with confirmed device status.</p></div><span class="badge badge-warning">Use with supervision</span></div>
+    ${renderRecoveryContext()}
+    <div class="metrics-grid">
+      <div class="metric"><span class="metric-label">Current temperature</span><span class="metric-value" data-live="current-temperature">${formatTemperature(state.live.currentTemperature)}</span></div>
+      <div class="metric"><span class="metric-label">Target temperature</span><span class="metric-value" data-live="target-temperature">${formatTemperature(state.live.targetTemperature)}</span></div>
+    </div>
+    <section class="card">
+      <div class="card-header"><h2>Actuator status</h2><span class="badge ${status?.complete ? "badge-neutral" : "badge-warning"}">${status?.complete ? "Complete status" : "Stale or incomplete"}</span></div>
+      <dl class="device-list">
+        <dt>Heater requested</dt><dd id="heater-requested" data-live="heater-requested">${status?.prjstat1 ? (status.prjstat1.heaterRequested ? "Yes" : "No") : "—"}</dd>
+        <dt>Pump requested</dt><dd id="manual-pump-requested" data-live="pump-requested">${status?.prjstat1 ? (status.prjstat1.pumpRequested ? "Yes" : "No") : "—"}</dd>
+        <dt>Pump enabled</dt><dd id="pump-enabled" data-live="pump-enabled">${status?.prjstat1 ? (status.prjstat1.pumpEnabled ? "Yes" : "No") : "—"}</dd>
+      </dl>
+      ${unavailableReason ? `<p class="callout callout-warning">${escapeHtml(unavailableReason)}</p>` : ""}
+      <div class="manual-control-grid">
+        <section class="manual-control"><h3>Heater</h3><p class="muted">On requires review. Off is immediate from your explicit button press.</p><div class="button-row"><button class="button button-primary" data-action="manual-heater-on" type="button" ${ready ? "" : "disabled"}>Review heater on</button><button class="button button-danger" data-action="manual-heater-off" type="button" ${ready ? "" : "disabled"}>Heater off</button></div></section>
+        <section class="manual-control"><h3>Pump</h3><p class="muted">On requires review. Off is immediate from your explicit button press.</p><div class="button-row"><button class="button button-primary" data-action="manual-pump-on" type="button" ${ready ? "" : "disabled"}>Review pump on</button><button class="button button-danger" data-action="manual-pump-off" type="button" ${ready ? "" : "disabled"}>Pump off</button></div></section>
+      </div>
+      <form id="manual-target-form" class="timing-form">
+        <label class="field">Target temperature (°C)<input class="input" id="manual-target-input" name="targetTemperature" type="number" min="40" max="230" step="0.1" required value="${escapeHtml(targetValue)}" ${ready ? "" : "disabled"}></label>
+        <button class="button button-primary" type="submit" ${ready ? "" : "disabled"}>Review target</button>
+      </form>
+      <p class="callout callout-warning">Manual commands can heat the Volcano or overfill the balloon. Hiding the app attempts to stop manual actuators, but Bluetooth delivery is not guaranteed. Never restart automatically; verify the heater and pump physically after any failure.</p>
+    </section>`;
 }
 
 function renderConnectionHealth() {
@@ -438,7 +541,7 @@ function renderDeviceView() {
     ${renderSavedDevice()}
     ${renderConnectionHealth()}
     ${renderDiagnostics()}
-    <section class="card"><h2>Privacy boundary</h2><p class="muted">The app downloads static code and bootstrap presets only. Calibration, selected profiles, serial number, device status, and diagnostics are not sent to GitHub or any analytics service. IndexedDB is specific to this browser and website origin.</p><p class="callout callout-warning">Actuator commands are sent only after you explicitly start calibration, a preset, or Stop. Firmware updates and PRJSTAT writes are not implemented.</p></section>`;
+    <section class="card"><h2>Privacy boundary</h2><p class="muted">The app downloads static code and bootstrap presets only. Calibration, selected profiles, serial number, device status, and diagnostics are not sent to GitHub or any analytics service. IndexedDB is specific to this browser and website origin.</p><p class="callout callout-warning">Actuator commands are sent only after you explicitly start calibration, a preset, a reviewed Manual command, an immediate Manual off action, or Stop. Firmware updates and PRJSTAT writes are not implemented.</p></section>`;
 }
 
 function render() {
@@ -447,6 +550,7 @@ function render() {
     run: renderRunView,
     presets: renderPresetsView,
     calibrate: renderCalibrateView,
+    manual: renderManualView,
     device: renderDeviceView
   };
   byId("main-content").innerHTML = templates[state.view]();
@@ -467,6 +571,8 @@ function updateLiveRegions() {
   if (heater && state.live.status?.prjstat1) heater.textContent = state.live.status.prjstat1.heaterRequested ? "Yes" : "No";
   const pump = byId("pump-enabled");
   if (pump && state.live.status?.prjstat1) pump.textContent = state.live.status.prjstat1.pumpEnabled ? "Yes" : "No";
+  const pumpRequested = byId("manual-pump-requested");
+  if (pumpRequested && state.live.status?.prjstat1) pumpRequested.textContent = state.live.status.prjstat1.pumpRequested ? "Yes" : "No";
   const runMessage = byId("run-state-message");
   if (runMessage && runner) runMessage.textContent = runner.message;
   const progressText = byId("run-progress-text");
@@ -571,8 +677,8 @@ function detachConnection({ preserveLastConfirmed = false } = {}) {
   }
   const runner = state.runner;
   const calibration = state.calibrationSession;
-  state.pendingStart = null;
-  byId("start-modal").hidden = true;
+  closeActionModal();
+  state.manualCommandRunning = false;
   state.activeAttemptId = null;
   if (!preserveLastConfirmed) {
     runner?.reset();
@@ -605,6 +711,7 @@ function handleUnexpectedDisconnect(attemptId) {
 }
 
 async function stopActiveSessions() {
+  if (state.pendingManualCommand) closeActionModal();
   const runnerStopAttempted = Boolean(state.runner && !["idle", "complete", "stopped", "aborted"].includes(state.runner.state));
   const calibrationStopAttempted = Boolean(state.calibrationSession && !["idle", "complete", "aborted"].includes(state.calibrationSession.state));
   if (runnerStopAttempted) {
@@ -631,6 +738,7 @@ async function stopActiveSessions() {
   if (state.runner?.state === "unknown" || state.calibrationSession?.state === "unknown") {
     throw new Error("Stop was not confirmed. Verify the Volcano physically before disconnecting or starting again.");
   }
+  state.error = null;
 }
 
 async function connect({ device: providedDevice = null, automatic = false } = {}) {
@@ -716,7 +824,7 @@ async function connect({ device: providedDevice = null, automatic = false } = {}
     if (automatic) state.autoConnectStatus = "connected";
     state.message = state.metadataError ?? (automatic
       ? "Saved Volcano reconnected. No actuator commands were sent."
-      : "Connected. Calibrate a balloon or review a preset.");
+      : "Connected. Calibrate, review a preset, or use Manual controls.");
     return true;
   } catch (error) {
     state.diagnostics.record({
@@ -827,11 +935,12 @@ async function disconnect() {
 }
 
 async function startCalibration(draft) {
-  if (!state.control || !state.connected || !hasFreshCompleteStatus()) {
-    throw new Error("Connect with a fresh, healthy status before calibrating.");
+  if (activeActuators(state.live.status) && !sequenceWorkflowActive()) {
+    throw new Error("Stop the manually controlled heater and pump before calibrating.");
   }
-  if (state.runner?.active) throw new Error("Stop the active preset before calibrating.");
-  if (state.calibrationSession?.active) throw new Error("Calibration is already active.");
+  if (!calibrationStartReady()) {
+    throw new Error("Connect with a fresh, healthy status and stop any active preset, calibration, or Manual command before calibrating.");
+  }
   const attemptId = state.activeAttemptId;
   state.calibrationDraft = draft;
   state.error = null;
@@ -879,7 +988,7 @@ async function completeCalibration() {
 
 async function saveTimingSettings(form) {
   if (timingEditLocked()) {
-    throw new Error("Timing edits are locked during Start review, execution, calibration, or uncertain device state.");
+    throw new Error("Timing edits are locked during Start or Manual review, Manual commands, execution, calibration, or uncertain device state.");
   }
   const data = new FormData(form);
   const raw = String(data.get("deflationCompensationSeconds") ?? "").trim();
@@ -896,12 +1005,100 @@ async function saveTimingSettings(form) {
   showToast("Timing setting saved locally");
 }
 
+function setConfirmAction(action, label) {
+  const button = byId("confirm-action-button");
+  button.dataset.action = action;
+  button.textContent = label;
+}
+
+function closeActionModal() {
+  state.pendingStart = null;
+  state.pendingManualCommand = null;
+  byId("start-modal").hidden = true;
+  setConfirmAction("confirm-start", "Start heater & pump");
+}
+
+function assertManualCommandReady(command, options = {}) {
+  if (!manualReady(options)) {
+    throw new Error("Manual controls require a fresh, healthy status and no active or reviewed workflow. Stop the active workflow or refresh status.");
+  }
+  if (command.type === "target" || command.enabled === true) {
+    assertNoFault(state.live.status);
+  }
+}
+
+function validateManualTarget(temperatureC) {
+  if (!Number.isFinite(temperatureC) || temperatureC < 40 || temperatureC > 230) {
+    throw new Error("Target temperature must be between 40 and 230 °C.");
+  }
+}
+
+function reviewManualCommand(command) {
+  if (command.type === "target") validateManualTarget(command.value);
+  assertManualCommandReady(command);
+  state.pendingManualCommand = { ...command };
+  state.error = null;
+  const content = command.type === "target"
+    ? `<span class="eyebrow">Confirm target change</span><h2 id="start-modal-title">Set target to ${escapeHtml(command.value)} °C?</h2><p class="muted">This changes only the target temperature. Heater and pump states are not changed by this command.</p>`
+    : command.type === "heater"
+      ? `<span class="eyebrow">Confirm heater command</span><h2 id="start-modal-title">Enable the heater?</h2><p class="muted">The Volcano will heat toward the current target of ${escapeHtml(formatTemperature(state.live.targetTemperature))}.</p>`
+      : `<span class="eyebrow">Confirm pump command</span><h2 id="start-modal-title">Enable the pump?</h2><p class="muted">The pump will run until you explicitly stop it or the app attempts a background Stop.</p>`;
+  const label = command.type === "target" ? "Set target" : command.type === "heater" ? "Enable heater" : "Enable pump";
+  byId("start-modal-content").innerHTML = `${content}<p class="callout callout-warning">Confirm only with the Volcano supervised. Verify the physical device after any uncertain result.</p>`;
+  setConfirmAction("confirm-manual", label);
+  render();
+  byId("start-modal").hidden = false;
+}
+
+async function runManualCommand(command) {
+  if (command.type === "target") validateManualTarget(command.value);
+  assertManualCommandReady(command);
+  const attemptId = state.activeAttemptId;
+  state.pendingManualCommand = null;
+  state.manualCommandRunning = true;
+  state.error = null;
+  byId("start-modal").hidden = true;
+  setConfirmAction("confirm-start", "Start heater & pump");
+  render();
+  try {
+    const status = command.type === "target"
+      ? await state.control.setTargetTemperature(command.value)
+      : command.type === "heater"
+        ? await state.control.setHeater(command.enabled)
+        : await state.control.setPump(command.enabled);
+    if (attemptId !== state.activeAttemptId) return;
+    if (!status.complete) throw new Error("Manual command returned an incomplete status. Verify the Volcano physically.");
+    state.live.status = status;
+    state.live.currentTemperature = status.currentTemperature;
+    state.live.targetTemperature = status.targetTemperature;
+    if (command.type === "target") state.manualTargetC = command.value;
+    dispatchHealth({ type: "fresh-status", attemptId, timestamp: Date.now() });
+    state.message = command.type === "target"
+      ? `Target ${command.value} °C confirmed.`
+      : `${command.type === "heater" ? "Heater" : "Pump"} ${command.enabled ? "on" : "off"} confirmed.`;
+  } finally {
+    if (attemptId === state.activeAttemptId) {
+      state.manualCommandRunning = false;
+      render();
+    }
+    await flushDiagnostics();
+  }
+}
+
+async function confirmManualCommand() {
+  const pending = state.pendingManualCommand;
+  if (!pending) throw new Error("The Manual review is no longer active. Review the command again.");
+  assertManualCommandReady(pending, { ignorePendingReview: true });
+  state.pendingManualCommand = null;
+  await runManualCommand(pending);
+}
+
 function openStartModal() {
   const preset = selectedPreset();
   const profile = activeProfile();
   const schedule = currentSchedule();
-  if (!state.connected || !hasFreshCompleteStatus() || !state.control || !preset || !profile || !schedule || state.calibrationSession?.active) {
-    throw new Error("Connect a device, preset, and calibrated balloon before starting. Stop any active calibration first.");
+  if (!presetStartReady()) {
+    throw new Error("Connect a device, preset, and calibrated balloon before starting. Stop any active calibration or Manual actuator first.");
   }
   state.pendingStart = {
     preset: structuredClone(preset),
@@ -909,14 +1106,15 @@ function openStartModal() {
     deflationCompensationMs: schedule.deflationCompensationMs
   };
   byId("start-modal-content").innerHTML = `<span class="eyebrow">Confirm actuator commands</span><h2 id="start-modal-title">Start ${escapeHtml(preset.name)}?</h2><p class="muted">${escapeHtml(profile.name)} · calibrated ${formatDuration(schedule.calibratedDurationMs)} + ${formatDuration(schedule.totalCompensationMs)} top-up = ${formatDuration(schedule.totalDurationMs)} active pump time</p><ol class="step-list">${schedule.steps.map(step => `<li class="step-item"><span class="step-number">${step.index + 1}</span><span class="step-temp">${step.temperatureC} °C</span><span class="step-meta">${formatDuration(step.durationMs)}<br><span class="timing-breakdown">${formatDuration(step.baseDurationMs)} base + ${formatDuration(step.compensationMs)} top-up</span></span></li>`).join("")}</ol><p class="callout callout-warning">This adds ${formatDuration(schedule.totalCompensationMs)} of pump time across ${schedule.steps.length} steps. Excessive top-up can overfill the balloon. This will enable the heater and pump; keep the app open and your screen unlocked. The pump pauses during temperature transitions.</p>`;
+  setConfirmAction("confirm-start", "Start heater & pump");
   render();
   byId("start-modal").hidden = false;
 }
 
 async function startRunner() {
   const pending = state.pendingStart;
-  if (!state.runner || !state.connected || !hasFreshCompleteStatus() || !pending || state.calibrationSession?.active) {
-    throw new Error("The run is not ready. Reconnect with a fresh status, review the schedule, and stop any active calibration first.");
+  if (!state.runner || !pending || !presetStartReady({ ignorePendingReview: true })) {
+    throw new Error("The run is not ready. Reconnect with a fresh status, review the schedule, and stop any active calibration or Manual actuator first.");
   }
   byId("start-modal").hidden = true;
   state.pendingStart = null;
@@ -992,11 +1190,20 @@ async function handleAction(button) {
   } else if (action === "request-start") {
     openStartModal();
   } else if (action === "cancel-start") {
-    state.pendingStart = null;
-    byId("start-modal").hidden = true;
+    closeActionModal();
     render();
   } else if (action === "confirm-start") {
     await startRunner();
+  } else if (action === "confirm-manual") {
+    await confirmManualCommand();
+  } else if (action === "manual-heater-on") {
+    reviewManualCommand({ type: "heater", enabled: true });
+  } else if (action === "manual-heater-off") {
+    await runManualCommand({ type: "heater", enabled: false });
+  } else if (action === "manual-pump-on") {
+    reviewManualCommand({ type: "pump", enabled: true });
+  } else if (action === "manual-pump-off") {
+    await runManualCommand({ type: "pump", enabled: false });
   } else if (action === "stop-run") {
     await state.runner?.stop();
     render();
@@ -1072,14 +1279,32 @@ document.addEventListener("change", event => {
   }
 });
 
+document.addEventListener("input", event => {
+  if (event.target.id !== "manual-target-input") return;
+  state.manualTargetC = event.target.value === "" ? null : Number(event.target.value);
+});
+
 document.addEventListener("submit", event => {
-  if (!["calibration-form", "timing-settings-form"].includes(event.target.id)) return;
+  if (!["calibration-form", "timing-settings-form", "manual-target-form"].includes(event.target.id)) return;
   event.preventDefault();
   if (event.target.id === "timing-settings-form") {
     saveTimingSettings(event.target).catch(handleError);
     return;
   }
   const data = new FormData(event.target);
+  if (event.target.id === "manual-target-form") {
+    const raw = String(data.get("targetTemperature") ?? "").trim();
+    const temperatureC = Number(raw);
+    try {
+      if (!raw) throw new Error("Target temperature must be between 40 and 230 °C.");
+      validateManualTarget(temperatureC);
+      state.manualTargetC = temperatureC;
+      reviewManualCommand({ type: "target", value: temperatureC });
+    } catch (error) {
+      handleError(error);
+    }
+    return;
+  }
   const draft = {
     id: state.calibrationDraft?.id,
     name: String(data.get("name") ?? "").trim(),
@@ -1095,8 +1320,7 @@ document.addEventListener("submit", event => {
 
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") {
-    state.pendingStart = null;
-    byId("start-modal").hidden = true;
+    closeActionModal();
     render();
   }
 });
@@ -1109,8 +1333,17 @@ document.addEventListener("visibilitychange", () => {
     outcome: hidden ? "hidden" : "visible",
     visibility: hidden ? "hidden" : "visible"
   });
+  const runnerOwnsActuators = Boolean(state.runner && !["idle", "complete", "stopped", "aborted"].includes(state.runner.state));
+  const calibrationOwnsActuators = Boolean(state.calibrationSession && !["idle", "complete", "aborted"].includes(state.calibrationSession.state));
+  if (hidden && state.pendingManualCommand) {
+    closeActionModal();
+    render();
+  }
   state.runner?.handleVisibility(hidden).catch(handleError);
   state.calibrationSession?.handleVisibility(hidden).catch(handleError);
+  if (hidden && !runnerOwnsActuators && !calibrationOwnsActuators && (activeActuators(state.live.status) || state.manualCommandRunning)) {
+    stopActiveSessions().then(() => render()).catch(handleError);
+  }
   flushDiagnostics();
 });
 

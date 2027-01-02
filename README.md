@@ -4,7 +4,8 @@ A local-first, static Web Bluetooth app for the Storz & Bickel Volcano Hybrid. T
 
 ## Feature set
 
-- Responsive Run, Presets, Calibrate, and Device views.
+- Responsive Run, Presets, Calibrate, Manual, and Device views.
+- Reviewed Manual target/heater-on/pump-on commands, immediate explicit off actions, confirmed status, workflow mutual exclusion, and background Stop attempts.
 - Visible semantic app version in the footer and Device view, included in diagnostic reports and synchronized with `package.json`.
 - Feature-detected automatic reconnect for a previously granted Volcano, with manual fallback and no automatic actuator commands.
 - Local last-device metadata plus last preset and active calibration-profile restoration.
@@ -20,7 +21,7 @@ A local-first, static Web Bluetooth app for the Storz & Bickel Volcano Hybrid. T
 - Explicit connection health and freshness indicators, last-confirmed stale session context, and generation-checked callbacks.
 - Explicit reconnect and Stop recovery, with no automatic reconnection, actuator retry, or sequence resumption.
 - Bounded, sanitized BLE diagnostics stored locally with user-gesture clipboard copy, failure-only manual fallback, and confirmed clearing.
-- Explicit start confirmation, persistent Stop, fault checks, and background abort.
+- Explicit preset Start and Manual on/target confirmation, immediate explicit Manual off actions, persistent Stop, fault checks, and background abort.
 
 ## Privacy and preset sources
 
@@ -40,10 +41,18 @@ On a later visible landing, the app restores the last valid preset and active pr
 
 Automatic reconnect performs discovery, identity reads, notifications, and a status read only. It never sends target-temperature, heater, or pump commands and never resumes a sequence. **Forget saved metadata** requires confirmation, disables future automatic attempts, and does not disconnect the current device or clear presets, calibration, compensation, or diagnostics. Metadata write failures show a warning without disabling a working manual connection.
 
+## Manual controls
+
+The **Manual** tab shows current/target temperature and requested/enabled actuator state. Target changes accept 40–230 °C. Target, heater-on, and pump-on actions open a command-specific review and send nothing before confirmation. Heater-off and pump-off run directly from their explicit off buttons. Every command requires a connected, healthy, complete fresh status and finishes only after the existing control layer confirms a complete status snapshot; on/target commands also reject reported faults and service mode.
+
+Manual controls are disabled during active, stopping, unknown, or reviewed preset/calibration workflows and while another Manual command is running. Preset and calibration starts are likewise blocked while a Manual heater or pump is active or a Manual command/review is pending. Confirmation revalidates these conditions. Cancel, Escape, disconnect, and backgrounding clear an unconfirmed Manual review.
+
+The global Stop remains available. Hiding the page attempts pump-off then heater-off for Manual actuators, including a command still awaiting confirmation, unless a preset/calibration session already owns the stop. Manual actuators never restart automatically when the page returns. Background Bluetooth delivery is not guaranteed, so physical verification is always required.
+
 ## Execution model
 
 1. Validate the preset, calibration, local compensation setting, device status, and fault registers.
-2. Require explicit confirmation before any actuator command.
+2. Require explicit user action before actuator commands, with an additional review for preset starts and Manual on/target commands.
 3. Set the first target and enable the heater.
 4. Wait for a fresh temperature reading within tolerance for a stable interval.
 5. Enable the pump and measure active-fill time with a monotonic clock.
@@ -59,7 +68,7 @@ Calibration time remains an estimate of balloon volume, not a direct volume meas
 
 - Dedicated heater/pump on/off characteristics; no toggle commands and no PRJSTAT writes.
 - Target writes use the confirmed four-byte little-endian encoding.
-- Compensation edits are local and locked during Start review, active or uncertain execution, and calibration. Start captures the reviewed preset, calibration endpoint, and compensation so later selector changes cannot alter the confirmed run.
+- Compensation edits are local and locked during Start/Manual review, Manual commands, active or uncertain execution, and calibration. Start captures the reviewed preset, calibration endpoint, and compensation so later selector changes cannot alter the confirmed run.
 - Base time and top-up are shown separately before Start, with the total added pump time and an overfill warning.
 - All application-issued GATT operations share one serialized queue per connection generation and are polled for confirmation instead of assuming an immediate status update.
 - Control reuses the client’s discovered characteristics. If a direct control caller supplies none, each missing discovery receives its own queue entry and timeout rather than all eight sharing one five-second initialization budget.
@@ -69,7 +78,7 @@ Calibration time remains an estimate of balloon volume, not a direct volume meas
 - Start requires a healthy connection and complete fresh status. Notification-only values are labeled as non-complete, and timeout-tainted generations require reconnecting.
 - Unexpected disconnects preserve last-confirmed session context with stale timestamps instead of resetting to an idle or apparently live state.
 - Late timer callbacks, stale status, faults, service mode, and temperature timeouts abort the sequence.
-- Hiding or locking the app attempts a safe stop and requires explicit restart; suspended sequences are never caught up automatically.
+- Hiding or locking the app attempts a safe stop for preset, calibration, or Manual actuators and requires explicit restart; suspended sequences and Manual actuators are never resumed automatically.
 - Firmware updates, fan-speed control, remote control, cloud sync, and auto-off setting changes are not implemented.
 
 **Automated checks do not replace supervised on-device acceptance. Keep the app open and the screen unlocked during calibration and execution. After any timeout, disconnect, or unconfirmed Stop, treat the UI as unverified and check the Volcano physically.**
@@ -98,7 +107,7 @@ npm test
 npm run check
 ```
 
-The suite covers app/package version consistency, granted-device reconnect and manual fallbacks, restored defaults, metadata persistence/redaction/Forget, zero automatic actuator writes, preset privacy validation, schedule rounding, local compensation persistence, exact top-up boundaries, reviewed-value execution and timing locks, calibration persistence and migration, active-fill clocks, BLE discovery options, per-discovery initialization timeouts, connection-scoped discovery reuse without duplicates, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction, retention, direct clipboard copy and failure fallback, Stop recovery, background aborts, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
+The suite covers app/package version consistency, granted-device reconnect and manual fallbacks, restored defaults, metadata persistence/redaction/Forget, zero automatic actuator writes, preset privacy validation, schedule rounding, local compensation persistence, exact top-up boundaries, reviewed-value execution and timing locks, calibration persistence and migration, active-fill clocks, BLE discovery options, per-discovery initialization timeouts, connection-scoped discovery reuse without duplicates, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction, retention, direct clipboard copy and failure fallback, Stop recovery, background aborts, Manual review/confirmed writes/immediate off/workflow exclusion/review cleanup/background Stop, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
 
 ## OpenSpec backlog
 
@@ -110,6 +119,7 @@ Active changes and backlog:
 4. [Estimated fill visualization](openspec/changes/add-estimated-fill-visualization/proposal.md) — target-fill animation, program-step progress, optional estimated liters, and [implementation tasks](openspec/changes/add-estimated-fill-visualization/tasks.md).
 5. [App version information](openspec/changes/add-app-version-information/proposal.md) — visible semantic website version, package consistency, and [diagnostic version identification](openspec/changes/add-app-version-information/tasks.md).
 6. [Automatic reconnect](openspec/changes/add-auto-reconnect/proposal.md) — granted-device reuse, local metadata, restored defaults, manual fallback, and [acceptance tasks](openspec/changes/add-auto-reconnect/tasks.md).
+7. [Manual controls](openspec/changes/add-manual-controls/proposal.md) — reviewed direct commands, immediate off, mutual exclusion, persistent/background Stop, and [implementation and physical acceptance tasks](openspec/changes/add-manual-controls/tasks.md).
 
 Review each change’s tasks for current progress. Animation and estimates remain misleading when device state is uncertain; physical acceptance is separately tracked and is never inferred from mocked tests.
 
@@ -158,7 +168,15 @@ On iOS, discovery intentionally mirrors the official S&B app: short `S&B` name f
 - Confirm the physical device is off after every stop or abort; never rely solely on the UI.
 - Compare estimated and actual balloon endpoints across repeated runs and balloon types. Supervise runs at both 0 ms and 500 ms before choosing a compensation value; stop if the endpoint seems excessive and never treat the default as measured deflation.
 
-### 4. BLE recovery and diagnostics
+### 4. Manual controls
+
+- With the Volcano supervised, verify that target, heater-on, and pump-on reviews send nothing before confirmation and that confirmed status matches the physical device. Verify 190 °C is displayed and encoded as 1900 in the protocol’s tenths-of-a-degree representation.
+- Verify heater-off and pump-off act only from their explicit buttons and complete only after confirmed status. Try invalid targets and reported faults where safely reproducible.
+- While Manual actuators are active, verify preset and calibration starts are blocked. During preset/calibration activity, verify Manual commands are blocked and the global Stop retains ownership.
+- Verify Cancel, Escape, disconnect, stale status, global Stop, and backgrounding. Background the app with each Manual actuator active, then physically verify pump and heater are off; confirm nothing restarts on return.
+- Record app/iOS/Bluefy/firmware versions and physical results locally. Mocked tests do not check this acceptance item.
+
+### 5. BLE recovery and diagnostics
 
 - Compare Mac and iPhone/Bluefy using the same preset, balloon, and foreground conditions; record exact errors and operation timings.
 - Verify setup completes without the former aggregate `initialize` timeout. Normal client setup records characteristic-specific `discovery.*` stages; if the failure persists, export a fresh sanitized report rather than assuming the issue is fixed.

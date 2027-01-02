@@ -176,7 +176,7 @@ button {
 
 .tab-bar {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 0.35rem;
   margin-bottom: 1rem;
   padding: 0.35rem;
@@ -461,10 +461,30 @@ button {
 }
 
 .preset-grid,
-.profile-grid {
+.profile-grid,
+.manual-control-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1rem;
+}
+
+.manual-control {
+  display: grid;
+  gap: 0.75rem;
+  align-content: start;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: rgba(7, 13, 24, 0.35);
+}
+
+.manual-control h3,
+.manual-control p {
+  margin: 0;
+}
+
+.manual-control-grid + .timing-form {
+  margin-top: 1rem;
 }
 
 .preset-card,
@@ -689,6 +709,7 @@ button {
 
   .preset-grid,
   .profile-grid,
+  .manual-control-grid,
   .form-grid,
   .timing-form {
     grid-template-columns: 1fr;
