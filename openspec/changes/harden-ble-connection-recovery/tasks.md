@@ -24,6 +24,11 @@
 - [x] 4.2 Run `npm test`, `npm run check`, `git diff --check`, and `OPENSPEC_TELEMETRY=0 npx --yes @fission-ai/openspec validate --strict --all`; verify all checks pass and inspect the diff for private data, unrelated changes, and automatic network logging.
 - [ ] 4.3 When physical access is available, perform supervised Mac and iPhone/Bluefy comparison with the user; record exact errors, operation timings, app/iOS/Bluefy/firmware versions, other clients, distance, Auto-Lock and visibility transitions, and verify the physical Volcano is off after every failure. Leave unchecked until that evidence exists; never mark completion from mocks.
 
+## 5. Direct report-copy follow-up
+
+- [x] 5.1 Create diagnostic reports synchronously and invoke clipboard writing directly from the Copy report gesture; verify successful copy hides the textarea, clipboard denial reveals only the manual fallback, synchronous report creation does not flush storage, and confirmed clearing removes fallback content with `node --test tests/ble-diagnostics.test.mjs tests/app-smoke.test.mjs`.
+- [x] 5.2 Update diagnostic privacy and acceptance documentation and run `npm test`, `npm run check`, `git diff --check`, and `OPENSPEC_TELEMETRY=0 npx --yes @fission-ai/openspec validate --strict --all`; verify all checks pass and no report content is uploaded automatically.
+
 ## Workflow follow-up
 
 - Implement this change before the estimated fill visualization because progress UI depends on trustworthy state.

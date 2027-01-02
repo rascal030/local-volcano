@@ -30,10 +30,15 @@ The system SHALL exclude serial numbers, calibration profiles, raw identity valu
 - **WHEN** its fields and network behavior are inspected
 - **THEN** private values are absent and no upload occurs without an explicit user action outside the app
 
-### Requirement: User-controlled export and clearing
-The system SHALL provide explicit user actions to copy or export and clear local diagnostics.
+### Requirement: User-controlled copy and clearing
+The system SHALL copy a sanitized report directly to the clipboard from an explicit button gesture, provide a manual fallback only when clipboard copying fails, and require confirmation before clearing local diagnostics.
 
-#### Scenario: User exports and clears a report
+#### Scenario: Successful report copy
 - **GIVEN** diagnostic events are stored locally
-- **WHEN** the user requests a report and then clears diagnostics
-- **THEN** a copyable or exportable report is shown for user review and the local diagnostic events are removed after confirmation
+- **WHEN** the user taps Copy report and clipboard writing succeeds
+- **THEN** the sanitized report is written to the clipboard, no report textarea is revealed, and no upload occurs
+
+#### Scenario: Clipboard denial and clearing
+- **GIVEN** clipboard writing is unavailable or denied
+- **WHEN** the user taps Copy report and then confirms Clear diagnostics
+- **THEN** a manual-copy fallback is shown after the failure and both the fallback and local diagnostic events are removed after confirmed clearing

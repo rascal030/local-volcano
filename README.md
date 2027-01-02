@@ -15,12 +15,12 @@ A local-first, static Web Bluetooth app for the Storz & Bickel Volcano Hybrid. T
 - Queued-timeout cancellation, in-flight timeout invalidation, and late-result suppression so cancelled routine writes cannot execute later.
 - Explicit connection health and freshness indicators, last-confirmed stale session context, and generation-checked callbacks.
 - Explicit reconnect and Stop recovery, with no automatic reconnection, actuator retry, or sequence resumption.
-- Bounded, sanitized BLE diagnostics stored locally with manual copy/export and confirmed clearing.
+- Bounded, sanitized BLE diagnostics stored locally with user-gesture clipboard copy, failure-only manual fallback, and confirmed clearing.
 - Explicit start confirmation, persistent Stop, fault checks, and background abort.
 
 ## Privacy and preset sources
 
-The app has no account system, analytics, backend, telemetry, or automatic uploads. It downloads static application files and `presets.json` only. Calibration profiles, selected settings, serial number, device status, and diagnostics remain in the browser. Diagnostic exports use a field whitelist and persistent redaction history; copying or sharing a report is always a manual user action.
+The app has no account system, analytics, backend, telemetry, or automatic uploads. It downloads static application files and `presets.json` only. Calibration profiles, selected settings, serial number, device status, and diagnostics remain in the browser. Diagnostic exports use a field whitelist and persistent redaction history; copying or sharing a report always requires an explicit user action.
 
 `presets.json` is a **bootstrap source**, not a permanent requirement. `GitPresetSource` and `LocalPresetSource` expose the same catalog interface, so a local IndexedDB or manual-import source can replace or supplement the public file later without changing the execution engine.
 
@@ -79,7 +79,7 @@ npm test
 npm run check
 ```
 
-The suite covers preset privacy validation, schedule rounding, calibration persistence and migration, active-fill clocks, BLE discovery options, per-discovery initialization timeouts, connection-scoped discovery reuse without duplicates, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction and retention, Stop recovery, background aborts, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
+The suite covers preset privacy validation, schedule rounding, calibration persistence and migration, active-fill clocks, BLE discovery options, per-discovery initialization timeouts, connection-scoped discovery reuse without duplicates, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction, retention, direct clipboard copy and failure fallback, Stop recovery, background aborts, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
 
 ## OpenSpec backlog
 
@@ -138,7 +138,7 @@ On iOS, discovery intentionally mirrors the official S&B app: short `S&B` name f
 - Compare Mac and iPhone/Bluefy using the same preset, balloon, and foreground conditions; record exact errors and operation timings.
 - Verify setup completes without the former aggregate `initialize` timeout. Normal client setup records characteristic-specific `discovery.*` stages; if the failure persists, export a fresh sanitized report rather than assuming the issue is fixed.
 - Record app, iOS, Bluefy, and Volcano firmware versions plus other clients, distance, Auto-Lock, and visibility transitions. Do not commit those device-specific records to Git.
-- In Device → BLE diagnostics, review the sanitized events and manually copy/export the report. Confirm clearing removes only diagnostic events, not calibration or presets.
+- In Device → BLE diagnostics, tap **Copy report** and verify the sanitized JSON reaches the system clipboard without a report textarea appearing. If clipboard access is denied, verify the manual fallback appears. Confirm clearing removes only diagnostic events and any fallback, not calibration or presets.
 - Verify that notification-only values are labeled non-complete and that Start is disabled while status is stale or uncertain.
 - After a safely reproduced timeout or disconnect, confirm that no routine sequence resumes and that Stop or guided recovery remains available.
 - Physically verify the heater and pump after every failure. Automated late-write and concurrency tests do not prove physical iPhone behavior.
