@@ -1,6 +1,6 @@
-import { calculatePresetSchedule } from "./presets.js?v=0.3.1";
-import { assertNoFault, waitForTemperature } from "./temperature.js?v=0.3.1";
-import { delay } from "./timing.js?v=0.3.1";
+import { calculatePresetSchedule } from "./presets.js?v=0.3.2";
+import { assertNoFault, waitForTemperature } from "./temperature.js?v=0.3.2";
+import { delay } from "./timing.js?v=0.3.2";
 
 export class PresetRunner {
   constructor({

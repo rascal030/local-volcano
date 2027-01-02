@@ -270,9 +270,9 @@ function useFormData(t) {
 }
 
 async function connectManual(dom) {
-  await waitFor(() => dom.elements.get("global-message").textContent.includes("Local workspace ready"), "manual test landing");
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Workspace ready"), "manual test landing");
   clickAction(dom, "toggle-connection");
-  await waitFor(() => dom.elements.get("connection-label").textContent === "Volcano connected" && dom.elements.get("global-message").textContent.includes("Connected. Calibrate") && dom.elements.get("global-stop-button").hidden, "manual test connection");
+  await waitFor(() => dom.elements.get("connection-label").textContent === "Volcano connected" && dom.elements.get("global-message").textContent.includes("Connected! Your Volcano") && dom.elements.get("global-stop-button").hidden, "manual test connection");
 }
 
 async function openManual(dom) {
@@ -340,7 +340,7 @@ test("app preserves stale context, recovers stop, and executes the reviewed timi
   });
 
   await import("../app.js");
-  await waitFor(() => dom.elements.get("global-message").textContent.includes("Local workspace ready"), "initialization");
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Workspace ready"), "initialization");
   const click = action => dom.handlers.click({ target: { closest: () => ({ dataset: { action } }) } });
 
   click("toggle-connection");
@@ -439,11 +439,11 @@ test("landing reuses a granted device, restores defaults, and forgets only metad
       throw new Error("Device chooser must not open");
     }
   });
-  await waitFor(() => dom.elements.get("connection-label").textContent === "Volcano connected" && dom.elements.get("global-message").textContent.includes("No actuator commands were sent"), "automatic connection");
+  await waitFor(() => dom.elements.get("connection-label").textContent === "Volcano connected" && dom.elements.get("global-message").textContent.includes("Nothing was turned on"), "automatic connection");
   assert.equal(getDevicesCalls, 1);
   assert.equal(requestDeviceCalls, 0);
   assert.deepEqual(fake.writes, []);
-  assert.match(dom.elements.get("global-message").textContent, /No actuator commands were sent/);
+  assert.match(dom.elements.get("global-message").textContent, /Nothing was turned on/);
   assert.match(dom.elements.get("main-content").innerHTML, /<option value="program-2" selected>/);
   assert.match(dom.elements.get("main-content").innerHTML, /<option value="profile-1" selected>/);
   assert.equal(indexedDb.values.get(LOCAL_KEYS.settings).lastPresetId, "program-2");
@@ -483,13 +483,13 @@ test("landing falls back to manual connect when getDevices is unsupported", asyn
       return fake.device;
     }
   });
-  await waitFor(() => dom.elements.get("global-message").textContent.includes("not supported"), "unsupported fallback");
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("can't do auto-reconnect"), "unsupported fallback");
   assert.equal(requestDeviceCalls, 0);
   assert.equal(dom.elements.get("connection-label").textContent, "Disconnected");
   assert.deepEqual(fake.writes, []);
 
   dom.handlers.click({ target: { closest: () => ({ dataset: { action: "toggle-connection" } }) } });
-  await waitFor(() => dom.elements.get("connection-label").textContent === "Volcano connected" && dom.elements.get("global-message").textContent.includes("Connected. Calibrate"), "manual fallback connection");
+  await waitFor(() => dom.elements.get("connection-label").textContent === "Volcano connected" && dom.elements.get("global-message").textContent.includes("Connected! Your Volcano"), "manual fallback connection");
   assert.equal(requestDeviceCalls, 1);
   assert.deepEqual(fake.writes, []);
   assert.equal(indexedDb.values.get(LOCAL_KEYS.deviceMetadata).deviceId, "device-1");
@@ -512,7 +512,7 @@ test("landing does not open the chooser when the saved device is missing", async
       throw new Error("Device chooser must not open");
     }
   });
-  await waitFor(() => dom.elements.get("global-message").textContent.includes("not available"), "missing-device fallback");
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("playing hard to get"), "missing-device fallback");
   assert.equal(requestDeviceCalls, 0);
   assert.equal(dom.elements.get("connection-label").textContent, "Disconnected");
   assert.deepEqual(fake.writes, []);
@@ -536,7 +536,7 @@ test("denied automatic reconnect falls back manually and redacts saved serials",
     },
     onCopy: async report => { copiedReport = report; }
   });
-  await waitFor(() => dom.elements.get("global-message").textContent.includes("Automatic reconnect is unavailable"), "denied fallback");
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Auto-reconnect ghosted us"), "denied fallback");
   assert.equal(requestDeviceCalls, 0);
   dom.handlers.click({ target: { closest: () => ({ dataset: { action: "navigate", view: "device" } }) } });
   dom.handlers.click({ target: { closest: () => ({ dataset: { action: "copy-diagnostics" } }) } });
@@ -566,7 +566,7 @@ test("hidden landing does not trigger automatic discovery", async t => {
       throw new Error("Device chooser must not open");
     }
   });
-  await waitFor(() => hiddenDom.elements.get("global-message").textContent.includes("Local workspace ready"), "hidden landing");
+  await waitFor(() => hiddenDom.elements.get("global-message").textContent.includes("Workspace ready"), "hidden landing");
   assert.equal(hiddenGetDevicesCalls, 0);
   assert.equal(hiddenRequestCalls, 0);
   assert.equal(hiddenDom.elements.get("connection-label").textContent, "Disconnected");
@@ -614,7 +614,7 @@ test("metadata write failure preserves a working manual connection and preset sa
       return fake.device;
     }
   });
-  await waitFor(() => dom.elements.get("global-message").textContent.includes("Local workspace ready"), "first landing");
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Workspace ready"), "first landing");
   dom.handlers.click({ target: { closest: () => ({ dataset: { action: "toggle-connection" } }) } });
   await waitFor(() => dom.elements.get("connection-label").textContent === "Volcano connected" && dom.elements.get("global-message").textContent.includes("newest local defaults could not be saved"), "manual connection with metadata warning");
   assert.equal(requestDeviceCalls, 1);
@@ -644,10 +644,10 @@ test("first manual connection saves Volcano metadata and local defaults", async 
       return fake.device;
     }
   });
-  await waitFor(() => dom.elements.get("global-message").textContent.includes("Local workspace ready"), "first landing");
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Workspace ready"), "first landing");
   assert.equal(getDevicesCalls, 0);
   dom.handlers.click({ target: { closest: () => ({ dataset: { action: "toggle-connection" } }) } });
-  await waitFor(() => dom.elements.get("global-message").textContent.includes("Connected. Calibrate"), "first manual connection");
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Connected! Your Volcano"), "first manual connection");
   assert.equal(requestDeviceCalls, 1);
   const metadata = indexedDb.values.get(LOCAL_KEYS.deviceMetadata);
   assert.equal(metadata.deviceId, "device-1");
