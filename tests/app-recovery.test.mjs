@@ -21,10 +21,10 @@ function createDom() {
   const ids = [
     "connection-pill", "connection-label", "connect-button", "global-stop-button",
     "global-message", "main-content", "toast", "start-modal", "start-modal-content",
-    "heater-requested", "pump-enabled"
+    "confirm-action-button", "heater-requested", "pump-enabled", "manual-pump-requested"
   ];
   const elements = new Map(ids.map(id => [id, element(id)]));
-  const navButtons = ["run", "presets", "calibrate", "device"].map(view => {
+  const navButtons = ["run", "presets", "calibrate", "manual", "device"].map(view => {
     const button = element();
     button.dataset = { action: "navigate", view };
     return button;
@@ -240,6 +240,49 @@ async function loadFreshApp(t, { dom, indexedDb, device, getDevices = null, requ
   const catalog = JSON.parse(await readFile(new URL("../presets.json", import.meta.url), "utf8"));
   globalThis.fetch = async () => ({ ok: true, json: async () => catalog });
   await import(`../app.js?scenario=${query}`);
+}
+
+function clickAction(dom, action, extra = {}) {
+  return dom.handlers.click({ target: { closest: () => ({ dataset: { action, ...extra } }) } });
+}
+
+function submitForm(dom, id, values) {
+  return dom.handlers.submit({ target: { id, values }, preventDefault: () => {} });
+}
+
+function useFormData(t) {
+  const original = globalThis.FormData;
+  globalThis.FormData = class {
+    constructor(form) {
+      this.values = form.values;
+    }
+
+    get(key) {
+      return this.values[key];
+    }
+  };
+  t.after(() => { globalThis.FormData = original; });
+}
+
+async function connectManual(dom) {
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Local workspace ready"), "manual test landing");
+  clickAction(dom, "toggle-connection");
+  await waitFor(() => dom.elements.get("connection-label").textContent === "Volcano connected" && dom.elements.get("global-message").textContent.includes("Connected. Calibrate") && dom.elements.get("global-stop-button").hidden, "manual test connection");
+}
+
+async function openManual(dom) {
+  clickAction(dom, "navigate", { view: "manual" });
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("<h2>Manual control</h2>"), "Manual view");
+}
+
+async function confirmReviewedManual(dom, fake, action, expectedMessage) {
+  const writesBeforeReview = fake.writes.length;
+  clickAction(dom, action);
+  await waitFor(() => dom.elements.get("start-modal").hidden === false, `${action} review`);
+  assert.equal(fake.writes.length, writesBeforeReview);
+  assert.equal(dom.elements.get("confirm-action-button").dataset.action, "confirm-manual");
+  clickAction(dom, "confirm-manual");
+  await waitFor(() => dom.elements.get("global-message").textContent === expectedMessage && dom.elements.get("start-modal").hidden, `${action} confirmation`);
 }
 
 test("app preserves stale context, recovers stop, and executes the reviewed timing", async t => {
@@ -609,5 +652,155 @@ test("first manual connection saves Volcano metadata and local defaults", async 
   assert.equal(metadata.bleFirmware, "2.0");
   assert.equal(indexedDb.values.get(LOCAL_KEYS.settings).lastPresetId, "program-1");
   assert.equal(indexedDb.values.get(LOCAL_KEYS.calibrationState).activeProfileId, "profile-1");
+  assert.deepEqual(fake.writes, []);
+});
+
+test("Manual on and target commands require review and off commands confirm immediately", async t => {
+  useFormData(t);
+  const dom = createDom();
+  const fake = createFakeDevice();
+  await loadFreshApp(t, {
+    dom,
+    indexedDb: createIndexedDb({ [LOCAL_KEYS.calibrationState]: savedStorage()[LOCAL_KEYS.calibrationState] }),
+    device: fake.device,
+    query: "manual-commands"
+  });
+  await connectManual(dom);
+  await openManual(dom);
+
+  await confirmReviewedManual(dom, fake, "manual-heater-on", "Heater on confirmed.");
+  assert.equal(Boolean(fake.state.prjstat1 & 0x0001), true);
+  assert.equal(fake.writes.includes(VOLCANO_UUIDS.heaterOn), true);
+  assert.match(dom.elements.get("start-modal-content").innerHTML, /Enable the heater/);
+
+  await confirmReviewedManual(dom, fake, "manual-pump-on", "Pump on confirmed.");
+  assert.equal(Boolean(fake.state.prjstat1 & 0x3000), true);
+  assert.equal(fake.writes.includes(VOLCANO_UUIDS.pumpOn), true);
+
+  const writesBeforeTargetReview = fake.writes.length;
+  submitForm(dom, "manual-target-form", { targetTemperature: "190" });
+  await waitFor(() => dom.elements.get("start-modal").hidden === false, "target review");
+  assert.equal(fake.writes.length, writesBeforeTargetReview);
+  assert.match(dom.elements.get("start-modal-content").innerHTML, /Set target to 190 °C/);
+  clickAction(dom, "confirm-manual");
+  await waitFor(() => fake.state.target === 1900 && dom.elements.get("global-message").textContent === "Target 190 °C confirmed.", "confirmed 190 C target");
+  assert.equal(fake.writes.filter(uuid => uuid === VOLCANO_UUIDS.targetTemperature).length, 1);
+
+  clickAction(dom, "manual-pump-off");
+  await waitFor(() => (fake.state.prjstat1 & 0x3000) === 0 && dom.elements.get("global-message").textContent === "Pump off confirmed.", "immediate pump off");
+  assert.equal(dom.elements.get("start-modal").hidden, true);
+  assert.equal(fake.writes.at(-1), VOLCANO_UUIDS.pumpOff);
+  assert.equal(Boolean(fake.state.prjstat1 & 0x0001), true);
+
+  clickAction(dom, "manual-heater-off");
+  await waitFor(() => fake.state.prjstat1 === 0 && dom.elements.get("global-message").textContent === "Heater off confirmed." && dom.elements.get("global-stop-button").hidden, "immediate heater off");
+  assert.equal(fake.writes.at(-1), VOLCANO_UUIDS.heaterOff);
+});
+
+test("Manual actuators exclude preset and calibration starts and backgrounding stops without restart", async t => {
+  useFormData(t);
+  const dom = createDom();
+  const fake = createFakeDevice();
+  await loadFreshApp(t, {
+    dom,
+    indexedDb: createIndexedDb({ [LOCAL_KEYS.calibrationState]: savedStorage()[LOCAL_KEYS.calibrationState] }),
+    device: fake.device,
+    query: "manual-exclusion-background"
+  });
+  await connectManual(dom);
+  await openManual(dom);
+  await confirmReviewedManual(dom, fake, "manual-heater-on", "Heater on confirmed.");
+  await confirmReviewedManual(dom, fake, "manual-pump-on", "Pump on confirmed.");
+
+  clickAction(dom, "navigate", { view: "run" });
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Ready when you are"), "Run view during Manual activity");
+  assert.match(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
+  assert.match(dom.elements.get("main-content").innerHTML, /manually controlled heater or pump/);
+  const writesBeforePreset = fake.writes.length;
+  clickAction(dom, "request-start");
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Stop any active calibration or Manual actuator"), "preset exclusion");
+  assert.equal(fake.writes.length, writesBeforePreset);
+
+  clickAction(dom, "navigate", { view: "calibrate" });
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Balloon calibration"), "Calibrate view during Manual activity");
+  assert.match(dom.elements.get("main-content").innerHTML, /Heat for calibration<\/button>/);
+  assert.match(dom.elements.get("main-content").innerHTML, /type="submit" disabled>Heat for calibration/);
+  submitForm(dom, "calibration-form", { name: "Test balloon", capacity: "5000", referenceTemperature: "180" });
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Stop the manually controlled heater and pump"), "calibration exclusion");
+  assert.equal(fake.writes.length, writesBeforePreset);
+
+  await openManual(dom);
+  dom.document.hidden = true;
+  dom.handlers.visibilitychange();
+  await waitFor(() => fake.state.prjstat1 === 0 && dom.elements.get("global-message").textContent === "Heater and pump are stopped." && dom.elements.get("global-stop-button").hidden, "background Manual stop");
+  assert.deepEqual(fake.writes.slice(-2), [VOLCANO_UUIDS.pumpOff, VOLCANO_UUIDS.heaterOff]);
+  const writesAfterStop = fake.writes.length;
+  dom.document.hidden = false;
+  dom.handlers.visibilitychange();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(fake.writes.length, writesAfterStop);
+  assert.equal(fake.state.prjstat1, 0);
+});
+
+test("active calibration disables Manual commands and global Stop retains ownership", async t => {
+  useFormData(t);
+  const dom = createDom();
+  const fake = createFakeDevice();
+  await loadFreshApp(t, {
+    dom,
+    indexedDb: createIndexedDb({ [LOCAL_KEYS.calibrationState]: savedStorage()[LOCAL_KEYS.calibrationState] }),
+    device: fake.device,
+    query: "manual-calibration-exclusion"
+  });
+  await connectManual(dom);
+  clickAction(dom, "navigate", { view: "calibrate" });
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Balloon calibration"), "calibration view");
+  submitForm(dom, "calibration-form", { name: "Test balloon", capacity: "5000", referenceTemperature: "180" });
+  await waitFor(() => fake.writes.includes(VOLCANO_UUIDS.heaterOn), "active calibration heater");
+  await openManual(dom);
+  assert.match(dom.elements.get("main-content").innerHTML, /data-action="manual-heater-off"[^>]*disabled/);
+  assert.match(dom.elements.get("main-content").innerHTML, /Stop the active preset or calibration/);
+  const writesBeforeManual = fake.writes.length;
+  clickAction(dom, "manual-heater-off");
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Manual controls require a fresh, healthy status"), "Manual command blocked during calibration");
+  assert.equal(fake.writes.length, writesBeforeManual);
+
+  clickAction(dom, "stop-active");
+  await waitFor(() => fake.state.prjstat1 === 0 && dom.elements.get("global-stop-button").hidden, "calibration-owned global Stop");
+  assert.deepEqual(fake.writes.slice(-2), [VOLCANO_UUIDS.pumpOff, VOLCANO_UUIDS.heaterOff]);
+});
+
+test("Manual review cancel, Escape, and disconnect clean up without writes", async t => {
+  const dom = createDom();
+  const fake = createFakeDevice();
+  await loadFreshApp(t, {
+    dom,
+    indexedDb: createIndexedDb({ [LOCAL_KEYS.calibrationState]: savedStorage()[LOCAL_KEYS.calibrationState] }),
+    device: fake.device,
+    query: "manual-review-cleanup"
+  });
+  await connectManual(dom);
+  await openManual(dom);
+
+  clickAction(dom, "manual-heater-on");
+  await waitFor(() => dom.elements.get("start-modal").hidden === false, "heater review before cancel");
+  clickAction(dom, "cancel-start");
+  await waitFor(() => dom.elements.get("start-modal").hidden, "cancel Manual review");
+  assert.equal(dom.elements.get("confirm-action-button").dataset.action, "confirm-start");
+  assert.deepEqual(fake.writes, []);
+
+  clickAction(dom, "manual-pump-on");
+  await waitFor(() => dom.elements.get("start-modal").hidden === false, "pump review before Escape");
+  dom.handlers.keydown({ key: "Escape" });
+  await waitFor(() => dom.elements.get("start-modal").hidden, "Escape Manual review");
+  assert.deepEqual(fake.writes, []);
+
+  clickAction(dom, "manual-heater-on");
+  await waitFor(() => dom.elements.get("start-modal").hidden === false, "heater review before disconnect");
+  fake.device.emitDisconnect();
+  await waitFor(() => dom.elements.get("connection-label").textContent === "Disconnected" && dom.elements.get("start-modal").hidden, "disconnect Manual review cleanup");
+  assert.deepEqual(fake.writes, []);
+  clickAction(dom, "confirm-manual");
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Manual review is no longer active"), "stale Manual confirmation rejected");
   assert.deepEqual(fake.writes, []);
 });

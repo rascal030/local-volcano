@@ -19,10 +19,10 @@ function element(id = "") {
 function createDom() {
   const ids = [
     "connection-pill", "connection-label", "connect-button", "global-stop-button",
-    "global-message", "main-content", "toast", "start-modal", "start-modal-content", "app-version"
+    "global-message", "main-content", "toast", "start-modal", "start-modal-content", "confirm-action-button", "app-version"
   ];
   const elements = new Map(ids.map(id => [id, element(id)]));
-  const navButtons = ["run", "presets", "calibrate", "device"].map(view => {
+  const navButtons = ["run", "presets", "calibrate", "manual", "device"].map(view => {
     const button = element();
     button.dataset = { action: "navigate", view };
     return button;
@@ -164,7 +164,7 @@ test("app views preserve timing settings, diagnostic copying, and version inform
   assert.match(dom.elements.get("main-content").innerHTML, /35.5 s/);
   assert.match(dom.elements.get("main-content").innerHTML, /not a measured deflation rate/);
 
-  for (const [view, expected] of [["presets", "Preset library"], ["calibrate", "Balloon calibration"], ["device", "Device &amp; privacy"], ["run", "Ready when you are"]]) {
+  for (const [view, expected] of [["presets", "Preset library"], ["calibrate", "Balloon calibration"], ["manual", "Manual control"], ["device", "Device &amp; privacy"], ["run", "Ready when you are"]]) {
     dom.handlers.click({ target: { closest: () => ({ dataset: { action: "navigate", view } }) } });
     await flush();
     assert.match(dom.elements.get("main-content").innerHTML, new RegExp(expected));
