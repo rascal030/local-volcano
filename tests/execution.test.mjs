@@ -47,6 +47,33 @@ test("runner pauses pump between temperature steps and finishes with both off", 
   ]);
 });
 
+test("runner adds the reviewed top-up to every filling step", async () => {
+  const control = new FakeControl();
+  const time = fakeTime();
+  const runner = new PresetRunner(runnerOptions(control, time));
+  await runner.start(preset, 1000, { deflationCompensationMs: 500 });
+  assert.equal(runner.state, "complete");
+  assert.equal(runner.elapsedMs, 2000);
+  assert.deepEqual(runner.schedule.steps.map(step => step.baseDurationMs), [500, 500]);
+  assert.deepEqual(runner.schedule.steps.map(step => step.durationMs), [1000, 1000]);
+  assert.deepEqual(runner.schedule.steps.map(step => step.startMs), [0, 1000]);
+  assert.deepEqual(runner.schedule.steps.map(step => step.endMs), [1000, 2000]);
+  assert.equal(runner.schedule.totalCompensationMs, 1000);
+  assert.equal(runner.schedule.totalDurationMs, 2000);
+  assert.equal(runner.snapshot().totalDurationMs, 2000);
+  assert.equal(control.heater, false);
+  assert.equal(control.pump, false);
+});
+
+test("invalid compensation prevents all actuator commands", async () => {
+  const control = new FakeControl();
+  const time = fakeTime();
+  const runner = new PresetRunner(runnerOptions(control, time));
+  assert.throws(() => runner.start(preset, 1000, { deflationCompensationMs: -1 }), /integer from 0 through 10000 ms/);
+  assert.equal(runner.state, "idle");
+  assert.deepEqual(control.calls, []);
+});
+
 test("manual stop invalidates the active loop", async () => {
   const control = new FakeControl();
   const time = fakeTime();

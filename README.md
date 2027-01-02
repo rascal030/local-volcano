@@ -11,6 +11,7 @@ A local-first, static Web Bluetooth app for the Storz & Bickel Volcano Hybrid. T
 - Guided calibration with a manual **Balloon full** endpoint.
 - Preset execution with pump pauses during temperature transitions.
 - Monotonic active-fill timing, cumulative millisecond rounding, and estimated schedule previews.
+- App-wide local deflation compensation, defaulting to 500 ms per step and adjustable from 0 to 10 seconds, added explicitly to every calibrated share.
 - Generation-scoped serialization for GATT discovery, reads, writes, and notification setup, with complete status snapshots and confirmation polling.
 - Connection-scoped discovery of all required characteristics before notifications, shared with control instead of being repeated during initialization.
 - Queued-timeout cancellation, in-flight timeout invalidation, and late-result suppression so cancelled routine writes cannot execute later.
@@ -27,11 +28,11 @@ The app has no account system, analytics, backend, telemetry, or automatic uploa
 
 The public catalog accepts only `schemaVersion`, `presets`, `id`, `name`, `steps`, `temperatureC`, and `sharePercent`. Unknown fields are rejected to reduce the chance of accidentally committing private metadata. Presets are limited to five, steps to twelve, temperatures to 40–230 °C, and shares must total exactly 100%.
 
-IndexedDB is specific to the current browser and website origin. It does not sync between devices. Clearing website data or reinstalling Bluefy can erase local profiles.
+IndexedDB is specific to the current browser and website origin. It does not sync between devices. Clearing website data or reinstalling Bluefy can erase local profiles and the deflation-compensation setting. Compensation is never added to public presets, diagnostic reports, analytics, or uploads.
 
 ## Execution model
 
-1. Validate the preset, calibration, device status, and fault registers.
+1. Validate the preset, calibration, local compensation setting, device status, and fault registers.
 2. Require explicit confirmation before any actuator command.
 3. Set the first target and enable the heater.
 4. Wait for a fresh temperature reading within tolerance for a stable interval.
@@ -40,12 +41,16 @@ IndexedDB is specific to the current browser and website origin. It does not syn
 7. Keep the heater active while reaching the next setpoint, then resume the pump and timer.
 8. At completion, command pump off and heater off and verify the reported state.
 
-Heat-up and transition time are excluded from the displayed active-fill duration. Calibration time remains an estimate of balloon volume, not a direct volume measurement; balloon material, temperature, and pump behavior can change the result.
+Heat-up and transition time are excluded from the displayed active-fill duration. Each step executes its calibrated share **plus** the configured top-up: `total active pump time = calibrated endpoint + (step count × compensation)`. At 33 seconds with five 20% steps and the default 500 ms top-up, Program 1 has five 7.1-second steps and 35.5 seconds total active pump time. Set compensation to 0 ms to restore the previous 33-second schedule.
+
+Calibration time remains an estimate of balloon volume, not a direct volume measurement; balloon material, temperature, and pump behavior can change the result. The 500 ms default is a user-selected starting point, not a measured deflation rate. Excessive top-up can overfill the balloon.
 
 ## Safety and timing safeguards
 
 - Dedicated heater/pump on/off characteristics; no toggle commands and no PRJSTAT writes.
 - Target writes use the confirmed four-byte little-endian encoding.
+- Compensation edits are local and locked during Start review, active or uncertain execution, and calibration. Start captures the reviewed preset, calibration endpoint, and compensation so later selector changes cannot alter the confirmed run.
+- Base time and top-up are shown separately before Start, with the total added pump time and an overfill warning.
 - All application-issued GATT operations share one serialized queue per connection generation and are polled for confirmation instead of assuming an immediate status update.
 - Control reuses the client’s discovered characteristics. If a direct control caller supplies none, each missing discovery receives its own queue entry and timeout rather than all eight sharing one five-second initialization budget.
 - A timeout cancels work that has not started. An in-flight timeout taints the generation, blocks routine work, and suppresses late results; only explicit safe-stop or recovery operations may continue.
@@ -63,6 +68,7 @@ Heat-up and transition time are excluded from the displayed active-fill duration
 
 - `app.js`, `index.html`, `styles.css` — responsive interface and view state.
 - `version.js` — runtime semantic app version, checked against `package.json` and included in diagnostic reports.
+- `settings.js`, `settings-store.js` — validated local timing settings and IndexedDB persistence.
 - `volcano-ble.js`, `ble-codec.js` — granular discovery, connection-scoped characteristic reuse, read-only transport, notifications, and decoding.
 - `ble-queue.js` — generation-scoped GATT serialization, timeout invalidation, and late-result suppression.
 - `control.js` — shared/missing characteristic initialization, actuator commands, complete status snapshots, and confirmation.
@@ -81,16 +87,17 @@ npm test
 npm run check
 ```
 
-The suite covers app/package version consistency, preset privacy validation, schedule rounding, calibration persistence and migration, active-fill clocks, BLE discovery options, per-discovery initialization timeouts, connection-scoped discovery reuse without duplicates, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction, retention, direct clipboard copy and failure fallback, Stop recovery, background aborts, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
+The suite covers app/package version consistency, preset privacy validation, schedule rounding, local compensation persistence, exact top-up boundaries, reviewed-value execution and timing locks, calibration persistence and migration, active-fill clocks, BLE discovery options, per-discovery initialization timeouts, connection-scoped discovery reuse without duplicates, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction, retention, direct clipboard copy and failure fallback, Stop recovery, background aborts, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
 
 ## OpenSpec backlog
 
-Active planning changes, in recommended implementation order:
+Active changes and backlog:
 
 1. [BLE initialization timeout](openspec/changes/fix-ble-initialization-timeout/proposal.md) — granular characteristic discovery, connection-scoped reuse, and [regression tasks](openspec/changes/fix-ble-initialization-timeout/tasks.md) for the reported iPhone `initialize` timeout.
 2. [BLE connection recovery](openspec/changes/harden-ble-connection-recovery/proposal.md) — serialized GATT work, late-timeout prevention, truthful connection state, safe recovery, and [sanitized diagnostics](openspec/changes/harden-ble-connection-recovery/tasks.md).
-3. [Estimated fill visualization](openspec/changes/add-estimated-fill-visualization/proposal.md) — target-fill animation, program-step progress, optional estimated liters, and [implementation tasks](openspec/changes/add-estimated-fill-visualization/tasks.md).
-4. [App version information](openspec/changes/add-app-version-information/proposal.md) — visible semantic website version, package consistency, and [diagnostic version identification](openspec/changes/add-app-version-information/tasks.md).
+3. [Deflation compensation](openspec/changes/add-deflation-compensation/proposal.md) — local per-step top-up, exact schedule previews, reviewed-value execution, and [implementation tasks](openspec/changes/add-deflation-compensation/tasks.md).
+4. [Estimated fill visualization](openspec/changes/add-estimated-fill-visualization/proposal.md) — target-fill animation, program-step progress, optional estimated liters, and [implementation tasks](openspec/changes/add-estimated-fill-visualization/tasks.md).
+5. [App version information](openspec/changes/add-app-version-information/proposal.md) — visible semantic website version, package consistency, and [diagnostic version identification](openspec/changes/add-app-version-information/tasks.md).
 
 Review each change’s tasks for current progress. Animation and estimates remain misleading when device state is uncertain; physical acceptance is separately tracked and is never inferred from mocked tests.
 
@@ -116,9 +123,10 @@ On iOS, discovery intentionally mirrors the official S&B app: short `S&B` name f
 
 ### 1. UI and local data
 
-- Load every view and verify preset schedules against manual calculations.
+- Load every view and verify preset schedules against manual calculations, including base time plus top-up and the total added duration.
+- Verify the default 500 ms compensation, change it locally, reload to confirm IndexedDB restoration, and set 0 ms to confirm the previous unadjusted schedule returns.
 - Create and recalibrate profiles; reload and confirm automatic IndexedDB restoration.
-- Confirm no manual file workflow is required and no private fields appear in `presets.json`.
+- Confirm no manual file workflow is required and no private fields or compensation settings appear in `presets.json`.
 
 ### 2. Guided calibration
 
@@ -130,11 +138,11 @@ On iOS, discovery intentionally mirrors the official S&B app: short `S&B` name f
 
 ### 3. Preset execution
 
-- Review the estimated schedule and explicitly confirm Start.
+- Review the estimated base-plus-top-up schedule and explicitly confirm Start. Verify compensation editing is disabled during review and execution.
 - Verify pump pauses during every temperature transition and active-fill time excludes those pauses.
 - Test Stop, completion, a fault where safely reproducible, and Bluetooth disconnection.
 - Confirm the physical device is off after every stop or abort; never rely solely on the UI.
-- Compare estimated and actual balloon endpoints across repeated runs and balloon types.
+- Compare estimated and actual balloon endpoints across repeated runs and balloon types. Supervise runs at both 0 ms and 500 ms before choosing a compensation value; stop if the endpoint seems excessive and never treat the default as measured deflation.
 
 ### 4. BLE recovery and diagnostics
 

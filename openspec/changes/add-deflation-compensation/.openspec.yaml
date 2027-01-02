@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2027-01-02
+goal: Compensate for passive balloon deflation with an explicit, locally
+  stored pump-time top-up added to every program step.

@@ -41,8 +41,8 @@ function createDom() {
   };
 }
 
-function createIndexedDb() {
-  const values = new Map();
+function createIndexedDb(initial = {}) {
+  const values = new Map(Object.entries(initial));
   const database = {
     objectStoreNames: { contains: () => true },
     close: () => {},
@@ -70,6 +70,7 @@ function createIndexedDb() {
     }
   };
   return {
+    values,
     open: () => {
       const request = { result: database };
       queueMicrotask(() => request.onsuccess?.());
@@ -121,8 +122,8 @@ function createFakeDevice() {
           writes.push(characteristicUuid);
           if (characteristicUuid === VOLCANO_UUIDS.heaterOn) state.prjstat1 |= 0x0001;
           if (characteristicUuid === VOLCANO_UUIDS.heaterOff) state.prjstat1 &= ~0x0001;
-          if (characteristicUuid === VOLCANO_UUIDS.pumpOn) state.prjstat1 |= 0x1000;
-          if (characteristicUuid === VOLCANO_UUIDS.pumpOff) state.prjstat1 &= ~0x1000;
+          if (characteristicUuid === VOLCANO_UUIDS.pumpOn) state.prjstat1 |= 0x3000;
+          if (characteristicUuid === VOLCANO_UUIDS.pumpOff) state.prjstat1 &= ~0x3000;
           if (characteristicUuid === VOLCANO_UUIDS.targetTemperature) state.target = new DataView(value).getUint32(0, true);
         }),
         startNotifications: () => operation(() => {}),
@@ -166,18 +167,32 @@ function createFakeDevice() {
 }
 
 async function waitFor(predicate, message) {
-  for (let index = 0; index < 200; index += 1) {
+  for (let index = 0; index < 600; index += 1) {
     if (predicate()) return;
     await new Promise(resolve => setTimeout(resolve, 5));
   }
   throw new Error(`Timed out waiting for ${message}`);
 }
 
-test("app preserves stale context and recovers with an explicit confirmed stop", async t => {
+test("app preserves stale context, recovers stop, and executes the reviewed timing", async t => {
   const dom = createDom();
   const fake = createFakeDevice();
+  const indexedDb = createIndexedDb({
+    calibrationState: {
+      profiles: [{
+        id: "profile-1",
+        name: "Test balloon",
+        nominalCapacityMl: 5000,
+        referenceTemperatureC: 180,
+        fullFillMs: 100,
+        createdAt: "2027-01-01T12:00:00.000Z"
+      }],
+      activeProfileId: "profile-1"
+    }
+  });
   const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   const intervalDescriptor = Object.getOwnPropertyDescriptor(globalThis, "setInterval");
+  const originalFormData = globalThis.FormData;
   Object.defineProperty(globalThis, "navigator", {
     configurable: true,
     value: {
@@ -188,14 +203,24 @@ test("app preserves stale context and recovers with an explicit confirmed stop",
     }
   });
   globalThis.document = dom.document;
-  globalThis.indexedDB = createIndexedDb();
+  globalThis.indexedDB = indexedDb;
   globalThis.setInterval = () => 0;
+  globalThis.FormData = class {
+    constructor(form) {
+      this.values = form.values;
+    }
+
+    get(key) {
+      return this.values[key];
+    }
+  };
   const catalog = JSON.parse(await readFile(new URL("../presets.json", import.meta.url), "utf8"));
   globalThis.fetch = async () => ({ ok: true, json: async () => catalog });
   t.after(() => {
     if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
     else delete globalThis.navigator;
     if (intervalDescriptor) Object.defineProperty(globalThis, "setInterval", intervalDescriptor);
+    globalThis.FormData = originalFormData;
   });
 
   await import("../app.js");
@@ -240,4 +265,38 @@ test("app preserves stale context and recovers with an explicit confirmed stop",
   assert.deepEqual(fake.writes.slice(-2), [VOLCANO_UUIDS.pumpOff, VOLCANO_UUIDS.heaterOff]);
   assert.equal(fake.getMaxActive(), 1);
   await waitFor(() => dom.elements.get("global-stop-button").hidden === true, "stop recovery completion");
+
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "navigate", view: "run" } }) } });
+  await new Promise(resolve => setImmediate(resolve));
+  dom.handlers.change({ target: { id: "run-preset", value: "program-2" } });
+  await new Promise(resolve => setImmediate(resolve));
+  click("request-start");
+  await waitFor(() => dom.elements.get("start-modal").hidden === false, "start review");
+  assert.match(dom.elements.get("start-modal-content").innerHTML, /Start Program 2/);
+  assert.match(dom.elements.get("start-modal-content").innerHTML, /calibrated 0.1 s \+ 1.5 s top-up = 1.6 s/);
+  assert.match(dom.elements.get("main-content").innerHTML, /name="deflationCompensationSeconds"[^>]*disabled/);
+
+  const writesBeforeLockedSave = fake.writes.length;
+  dom.handlers.submit({
+    target: { id: "timing-settings-form", values: { deflationCompensationSeconds: "0.2" } },
+    preventDefault: () => {}
+  });
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Timing edits are locked"), "locked timing save");
+  assert.equal(indexedDb.values.has("settings"), false);
+  assert.equal(fake.writes.length, writesBeforeLockedSave);
+
+  dom.handlers.change({ target: { id: "run-preset", value: "program-1" } });
+  await new Promise(resolve => setImmediate(resolve));
+  click("confirm-start");
+  await waitFor(() => fake.writes.includes(VOLCANO_UUIDS.pumpOn), "reviewed preset pump start");
+  assert.equal(fake.state.target, 1800);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(Boolean(fake.state.prjstat1 & 0x2000), true, JSON.stringify({ writes: fake.writes, state: fake.state, message: dom.elements.get("global-message").textContent }));
+  assert.equal(fake.state.target, 1800);
+  assert.match(dom.elements.get("main-content").innerHTML, /name="deflationCompensationSeconds"[^>]*disabled/);
+
+  click("stop-active");
+  await waitFor(() => (fake.state.prjstat1 & 0x3001) === 0, "reviewed run stop");
+  assert.deepEqual(fake.writes.slice(-2), [VOLCANO_UUIDS.pumpOff, VOLCANO_UUIDS.heaterOff]);
+  assert.equal(fake.getMaxActive(), 1);
 });

@@ -40,8 +40,8 @@ function createDom() {
   };
 }
 
-function createIndexedDb() {
-  const values = new Map();
+function createIndexedDb(initial = {}) {
+  const values = new Map(Object.entries(initial));
   const database = {
     objectStoreNames: { contains: () => true },
     close: () => {},
@@ -69,6 +69,7 @@ function createIndexedDb() {
     }
   };
   return {
+    values,
     open: () => {
       const request = { result: database };
       queueMicrotask(() => request.onsuccess?.());
@@ -83,9 +84,24 @@ async function flush() {
   }
 }
 
-test("app views copy diagnostics directly and show manual fallback only after clipboard failure", async t => {
+test("app views preserve timing settings, diagnostic copying, and version information", async t => {
   const dom = createDom();
+  const indexedDb = createIndexedDb({
+    calibrationState: {
+      profiles: [{
+        id: "profile-1",
+        name: "Test balloon",
+        nominalCapacityMl: 5000,
+        referenceTemperatureC: 180,
+        fullFillMs: 33000,
+        createdAt: "2027-01-01T12:00:00.000Z"
+      }],
+      activeProfileId: "profile-1"
+    }
+  });
+  const requests = [];
   const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const originalFormData = globalThis.FormData;
   const originalSetTimeout = globalThis.setTimeout;
   let copiedReport = null;
   let clipboardError = null;
@@ -100,23 +116,41 @@ test("app views copy diagnostics directly and show manual fallback only after cl
       }
     }
   });
+  globalThis.document = dom.document;
+  globalThis.indexedDB = indexedDb;
+  globalThis.setInterval = () => 0;
+  globalThis.setTimeout = () => 0;
+  globalThis.FormData = class {
+    constructor(form) {
+      this.values = form.values;
+    }
+
+    get(key) {
+      return this.values[key];
+    }
+  };
   t.after(() => {
     if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
     else delete globalThis.navigator;
+    globalThis.FormData = originalFormData;
     globalThis.setTimeout = originalSetTimeout;
   });
-  globalThis.document = dom.document;
-  globalThis.indexedDB = createIndexedDb();
-  globalThis.setInterval = () => 0;
-  globalThis.setTimeout = () => 0;
   const catalog = JSON.parse(await readFile(new URL("../presets.json", import.meta.url), "utf8"));
-  globalThis.fetch = async () => ({ ok: true, json: async () => catalog });
+  globalThis.fetch = async url => {
+    requests.push(url);
+    return { ok: true, json: async () => catalog };
+  };
 
   await import("../app.js");
   await flush();
   assert.match(dom.elements.get("main-content").innerHTML, /Ready when you are/);
   assert.match(dom.elements.get("main-content").innerHTML, /Program 1/);
   assert.equal(dom.elements.get("app-version").textContent, `App v${APP_VERSION}`);
+  assert.match(dom.elements.get("main-content").innerHTML, /value="0.5"/);
+  assert.match(dom.elements.get("main-content").innerHTML, /6.6 s base \+ 0.5 s top-up/);
+  assert.match(dom.elements.get("main-content").innerHTML, /7.1 s/);
+  assert.match(dom.elements.get("main-content").innerHTML, /35.5 s/);
+  assert.match(dom.elements.get("main-content").innerHTML, /not a measured deflation rate/);
 
   for (const [view, expected] of [["presets", "Preset library"], ["calibrate", "Balloon calibration"], ["device", "Device &amp; privacy"], ["run", "Ready when you are"]]) {
     dom.handlers.click({ target: { closest: () => ({ dataset: { action: "navigate", view } }) } });
@@ -154,4 +188,27 @@ test("app views copy diagnostics directly and show manual fallback only after cl
   await flush();
   assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /diagnostic-report/);
   assert.equal(dom.elements.get("global-message").textContent, "Local diagnostics cleared.");
+
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "navigate", view: "run" } }) } });
+  await flush();
+  dom.handlers.submit({
+    target: { id: "timing-settings-form", values: { deflationCompensationSeconds: "0.8" } },
+    preventDefault: () => {}
+  });
+  await flush();
+  assert.deepEqual(indexedDb.values.get("settings"), { deflationCompensationMs: 800 });
+  assert.match(dom.elements.get("main-content").innerHTML, /value="0.8"/);
+  assert.match(dom.elements.get("main-content").innerHTML, /6.6 s base \+ 0.8 s top-up/);
+  assert.match(dom.elements.get("main-content").innerHTML, /7.4 s/);
+  assert.match(dom.elements.get("main-content").innerHTML, /37 s/);
+  assert.deepEqual(requests, ["./presets.json"]);
+
+  dom.handlers.submit({
+    target: { id: "timing-settings-form", values: { deflationCompensationSeconds: "10.001" } },
+    preventDefault: () => {}
+  });
+  await flush();
+  assert.deepEqual(indexedDb.values.get("settings"), { deflationCompensationMs: 800 });
+  assert.match(dom.elements.get("global-message").textContent, /whole-millisecond increments/);
+  assert.deepEqual(requests, ["./presets.json"]);
 });

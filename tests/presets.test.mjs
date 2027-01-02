@@ -43,6 +43,58 @@ test("schedule uses cumulative rounding and preserves total active-fill time", a
   assert.equal(schedule.steps.reduce((total, step) => total + step.durationMs, 0), 33000);
 });
 
+test("default compensation preserves the calibrated schedule exactly", async () => {
+  const catalog = await bootstrapCatalog();
+  const implicit = calculatePresetSchedule(catalog.presets[0], 33000);
+  const explicit = calculatePresetSchedule(catalog.presets[0], 33000, { deflationCompensationMs: 0 });
+  assert.deepEqual(explicit, implicit);
+  assert.equal(implicit.calibratedDurationMs, 33000);
+  assert.equal(implicit.totalCompensationMs, 0);
+  assert.equal(implicit.totalDurationMs, 33000);
+  assert.deepEqual(implicit.steps.map(step => step.baseDurationMs), [6600, 6600, 6600, 6600, 6600]);
+  assert.deepEqual(implicit.steps.map(step => step.compensationMs), [0, 0, 0, 0, 0]);
+});
+
+test("500 ms top-up is added after every calibrated share with exact boundaries", async () => {
+  const catalog = await bootstrapCatalog();
+  const schedule = calculatePresetSchedule(catalog.presets[0], 33000, { deflationCompensationMs: 500 });
+  assert.deepEqual(schedule.steps.map(step => step.baseDurationMs), [6600, 6600, 6600, 6600, 6600]);
+  assert.deepEqual(schedule.steps.map(step => step.compensationMs), [500, 500, 500, 500, 500]);
+  assert.deepEqual(schedule.steps.map(step => step.durationMs), [7100, 7100, 7100, 7100, 7100]);
+  assert.deepEqual(schedule.steps.map(step => step.startMs), [0, 7100, 14200, 21300, 28400]);
+  assert.deepEqual(schedule.steps.map(step => step.endMs), [7100, 14200, 21300, 28400, 35500]);
+  assert.equal(schedule.calibratedDurationMs, 33000);
+  assert.equal(schedule.deflationCompensationMs, 500);
+  assert.equal(schedule.totalCompensationMs, 2500);
+  assert.equal(schedule.totalDurationMs, 35500);
+});
+
+test("top-up preserves cumulative base rounding without duration drift", () => {
+  const preset = {
+    id: "rounding",
+    name: "Rounding",
+    steps: [
+      { temperatureC: 175, sharePercent: 33.33 },
+      { temperatureC: 180, sharePercent: 33.33 },
+      { temperatureC: 185, sharePercent: 33.34 }
+    ]
+  };
+  const schedule = calculatePresetSchedule(preset, 1000, { deflationCompensationMs: 500 });
+  assert.deepEqual(schedule.steps.map(step => step.baseDurationMs), [333, 334, 333]);
+  assert.deepEqual(schedule.steps.map(step => step.durationMs), [833, 834, 833]);
+  assert.deepEqual(schedule.steps.map(step => step.startMs), [0, 833, 1667]);
+  assert.deepEqual(schedule.steps.map(step => step.endMs), [833, 1667, 2500]);
+  assert.equal(schedule.totalCompensationMs, 1500);
+  assert.equal(schedule.totalDurationMs, 2500);
+});
+
+test("invalid compensation is rejected before a schedule is returned", async () => {
+  const catalog = await bootstrapCatalog();
+  for (const value of [-1, 0.5, 10001, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(() => calculatePresetSchedule(catalog.presets[0], 33000, { deflationCompensationMs: value }), /integer from 0 through 10000 ms/);
+  }
+});
+
 test("Git source downloads and validates the bootstrap catalog", async () => {
   const catalog = await bootstrapCatalog();
   const requests = [];
