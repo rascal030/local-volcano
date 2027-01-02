@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2027-01-02
+goal: Reconnect a previously granted Volcano when the browser supports
+  getDevices(), while restoring local defaults and preserving manual fallback.

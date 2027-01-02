@@ -1,5 +1,6 @@
 export const DEFAULT_SETTINGS = Object.freeze({
-  deflationCompensationMs: 500
+  deflationCompensationMs: 500,
+  lastPresetId: null
 });
 
 export const SETTING_LIMITS = Object.freeze({
@@ -16,7 +17,7 @@ export function validateSettings(settings) {
   if (!isRecord(settings)) {
     return ["Settings must be an object."];
   }
-  const allowed = ["deflationCompensationMs"];
+  const allowed = ["deflationCompensationMs", "lastPresetId"];
   for (const key of Object.keys(settings)) {
     if (!allowed.includes(key)) {
       errors.push(`Settings contain unsupported field ${key}.`);
@@ -25,6 +26,9 @@ export function validateSettings(settings) {
   const compensation = settings.deflationCompensationMs;
   if (!Number.isInteger(compensation) || compensation < SETTING_LIMITS.minDeflationCompensationMs || compensation > SETTING_LIMITS.maxDeflationCompensationMs) {
     errors.push(`Deflation compensation must be an integer from ${SETTING_LIMITS.minDeflationCompensationMs} through ${SETTING_LIMITS.maxDeflationCompensationMs} ms.`);
+  }
+  if (Object.hasOwn(settings, "lastPresetId") && settings.lastPresetId !== null && (typeof settings.lastPresetId !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(settings.lastPresetId))) {
+    errors.push("Last preset ID must be null or a valid preset ID.");
   }
   return errors;
 }

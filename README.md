@@ -6,6 +6,8 @@ A local-first, static Web Bluetooth app for the Storz & Bickel Volcano Hybrid. T
 
 - Responsive Run, Presets, Calibrate, and Device views.
 - Visible semantic app version in the footer and Device view, included in diagnostic reports and synchronized with `package.json`.
+- Feature-detected automatic reconnect for a previously granted Volcano, with manual fallback and no automatic actuator commands.
+- Local last-device metadata plus last preset and active calibration-profile restoration.
 - Up to five public bootstrap presets with stable IDs, names, temperature steps, and share-of-fill timing.
 - Automatic balloon-profile and calibration storage in IndexedDB, including migration of the walking skeleton’s legacy calibration.
 - Guided calibration with a manual **Balloon full** endpoint.
@@ -28,7 +30,15 @@ The app has no account system, analytics, backend, telemetry, or automatic uploa
 
 The public catalog accepts only `schemaVersion`, `presets`, `id`, `name`, `steps`, `temperatureC`, and `sharePercent`. Unknown fields are rejected to reduce the chance of accidentally committing private metadata. Presets are limited to five, steps to twelve, temperatures to 40–230 °C, and shares must total exactly 100%.
 
-IndexedDB is specific to the current browser and website origin. It does not sync between devices. Clearing website data or reinstalling Bluefy can erase local profiles and the deflation-compensation setting. Compensation is never added to public presets, diagnostic reports, analytics, or uploads.
+IndexedDB is specific to the current browser and website origin. It does not sync between devices. Clearing website data or reinstalling Bluefy can erase local profiles, compensation, and saved device metadata. Saved device ID/name/model/serial/firmware and last-connected time stay local, join diagnostic redaction history, and can be erased with **Forget saved metadata**. Compensation and device metadata are never added to public presets, diagnostic reports, analytics, or uploads.
+
+## Automatic reconnect and restored defaults
+
+The first connection always uses the manual device chooser. After a confirmed connection, the app saves the origin-scoped device ID, name, model, serial number, firmware, BLE firmware, last-connected time, and selected preset locally. The active calibration profile continues to use its existing persistent repository.
+
+On a later visible landing, the app restores the last valid preset and active profile before making **one** automatic attempt. If `navigator.bluetooth.getDevices()` exists, the app looks for the exact saved device ID and reuses that already-granted device without calling `requestDevice()`. Unsupported, hidden, missing, denied, out-of-range, or failed attempts leave the manual Connect button available and do not retry automatically. See [MDN `getDevices()`](https://developer.mozilla.org/en-US/docs/Web/API/Bluetooth/getDevices) and the [Web Bluetooth specification](https://bluetooth.spec.whatwg.org/); Bluefy support must be verified on the installed version rather than assumed.
+
+Automatic reconnect performs discovery, identity reads, notifications, and a status read only. It never sends target-temperature, heater, or pump commands and never resumes a sequence. **Forget saved metadata** requires confirmation, disables future automatic attempts, and does not disconnect the current device or clear presets, calibration, compensation, or diagnostics. Metadata write failures show a warning without disabling a working manual connection.
 
 ## Execution model
 
@@ -41,7 +51,7 @@ IndexedDB is specific to the current browser and website origin. It does not syn
 7. Keep the heater active while reaching the next setpoint, then resume the pump and timer.
 8. At completion, command pump off and heater off and verify the reported state.
 
-Heat-up and transition time are excluded from the displayed active-fill duration. Each step executes its calibrated share **plus** the configured top-up: `total active pump time = calibrated endpoint + (step count × compensation)`. At 33 seconds with five 20% steps and the default 500 ms top-up, Program 1 has five 7.1-second steps and 35.5 seconds total active pump time. Set compensation to 0 ms to restore the previous 33-second schedule.
+Heat-up and transition time are excluded from the displayed active-fill duration. Each step executes its calibrated share **plus** the configured top-up: `total active pump time = calibrated endpoint + (step count × compensation)`. At 33 seconds with five 20% steps and the default 500 ms top-up, Program 1 has five 7.1-second steps and 35.5 seconds total active pump time. Set compensation to 0 ms to restore the previous 33-second schedule. Preset timing remains calibration/share-based; no manual preset-time override editor is included.
 
 Calibration time remains an estimate of balloon volume, not a direct volume measurement; balloon material, temperature, and pump behavior can change the result. The 500 ms default is a user-selected starting point, not a measured deflation rate. Excessive top-up can overfill the balloon.
 
@@ -68,7 +78,8 @@ Calibration time remains an estimate of balloon volume, not a direct volume meas
 
 - `app.js`, `index.html`, `styles.css` — responsive interface and view state.
 - `version.js` — runtime semantic app version, checked against `package.json` and included in diagnostic reports.
-- `settings.js`, `settings-store.js` — validated local timing settings and IndexedDB persistence.
+- `settings.js`, `settings-store.js` — validated local timing/last-preset settings and IndexedDB persistence.
+- `device-store.js` — validated last-Volcano metadata, local persistence, and confirmed clearing.
 - `volcano-ble.js`, `ble-codec.js` — granular discovery, connection-scoped characteristic reuse, read-only transport, notifications, and decoding.
 - `ble-queue.js` — generation-scoped GATT serialization, timeout invalidation, and late-result suppression.
 - `control.js` — shared/missing characteristic initialization, actuator commands, complete status snapshots, and confirmation.
@@ -87,7 +98,7 @@ npm test
 npm run check
 ```
 
-The suite covers app/package version consistency, preset privacy validation, schedule rounding, local compensation persistence, exact top-up boundaries, reviewed-value execution and timing locks, calibration persistence and migration, active-fill clocks, BLE discovery options, per-discovery initialization timeouts, connection-scoped discovery reuse without duplicates, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction, retention, direct clipboard copy and failure fallback, Stop recovery, background aborts, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
+The suite covers app/package version consistency, granted-device reconnect and manual fallbacks, restored defaults, metadata persistence/redaction/Forget, zero automatic actuator writes, preset privacy validation, schedule rounding, local compensation persistence, exact top-up boundaries, reviewed-value execution and timing locks, calibration persistence and migration, active-fill clocks, BLE discovery options, per-discovery initialization timeouts, connection-scoped discovery reuse without duplicates, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction, retention, direct clipboard copy and failure fallback, Stop recovery, background aborts, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
 
 ## OpenSpec backlog
 
@@ -98,6 +109,7 @@ Active changes and backlog:
 3. [Deflation compensation](openspec/changes/add-deflation-compensation/proposal.md) — local per-step top-up, exact schedule previews, reviewed-value execution, and [implementation tasks](openspec/changes/add-deflation-compensation/tasks.md).
 4. [Estimated fill visualization](openspec/changes/add-estimated-fill-visualization/proposal.md) — target-fill animation, program-step progress, optional estimated liters, and [implementation tasks](openspec/changes/add-estimated-fill-visualization/tasks.md).
 5. [App version information](openspec/changes/add-app-version-information/proposal.md) — visible semantic website version, package consistency, and [diagnostic version identification](openspec/changes/add-app-version-information/tasks.md).
+6. [Automatic reconnect](openspec/changes/add-auto-reconnect/proposal.md) — granted-device reuse, local metadata, restored defaults, manual fallback, and [acceptance tasks](openspec/changes/add-auto-reconnect/tasks.md).
 
 Review each change’s tasks for current progress. Animation and estimates remain misleading when device state is uncertain; physical acceptance is separately tracked and is never inferred from mocked tests.
 
@@ -127,6 +139,8 @@ On iOS, discovery intentionally mirrors the official S&B app: short `S&B` name f
 - Verify the default 500 ms compensation, change it locally, reload to confirm IndexedDB restoration, and set 0 ms to confirm the previous unadjusted schedule returns.
 - Create and recalibrate profiles; reload and confirm automatic IndexedDB restoration.
 - Confirm no manual file workflow is required and no private fields or compensation settings appear in `presets.json`.
+- Connect manually once, reload, and verify the saved preset/profile and device metadata return. Record whether the installed Bluefy version supports `getDevices()`; verify either one automatic reconnect or the manual fallback, with no automatic actuator activity.
+- Verify **Forget saved metadata** requires confirmation, disables later automatic attempts, leaves the current connection intact, and does not clear presets, calibration, compensation, or diagnostics.
 
 ### 2. Guided calibration
 

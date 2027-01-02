@@ -151,7 +151,7 @@ function createFakeDevice({ failRead = null } = {}) {
   };
 }
 
-function installNavigator(t, device) {
+function installNavigator(t, device, { requestDevice = null, getDevices = null } = {}) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   Object.defineProperty(globalThis, "navigator", {
     configurable: true,
@@ -159,7 +159,10 @@ function installNavigator(t, device) {
       userAgent: "Desktop",
       platform: "MacIntel",
       maxTouchPoints: 0,
-      bluetooth: { requestDevice: async () => device }
+      bluetooth: {
+        requestDevice: requestDevice ?? (async () => device),
+        ...(getDevices ? { getDevices } : {})
+      }
     }
   });
   t.after(() => {
@@ -209,6 +212,27 @@ test("client setup is serialized and shares its queue and discoveries with contr
   assert.equal(queue.state, "invalidated");
   assert.equal(client.connected, false);
   assert.equal(client.characteristics, null);
+});
+
+test("client reuses a supplied granted device without requestDevice", async t => {
+  const fake = createFakeDevice();
+  let deviceRequests = 0;
+  installNavigator(t, fake.device, {
+    requestDevice: async () => {
+      deviceRequests += 1;
+      throw new Error("Device chooser must not open");
+    }
+  });
+  const client = new VolcanoReadonlyClient();
+  await client.connect({ device: fake.device });
+  assert.equal(deviceRequests, 0);
+  assert.equal(client.connected, true);
+  assert.equal(fake.notifications.size, 4);
+  assert.equal(fake.getMaxActive(), 1);
+  const control = new VolcanoControl(client.getControlServices());
+  assert.equal((await control.readStatus()).complete, true);
+  await client.disconnect();
+  assert.equal(client.connected, false);
 });
 
 test("unexpected disconnect invalidates old callbacks and cannot disconnect a new generation", async t => {
