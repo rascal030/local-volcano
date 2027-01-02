@@ -1,18 +1,19 @@
-import { CalibrationSession } from "./calibration.js?v=0.3.3";
-import { CalibrationRepository } from "./calibration-store.js?v=0.3.3";
-import { BleDiagnostics } from "./ble-diagnostics.js?v=0.3.3";
-import { canPollIdleStatus, createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "./connection-health.js?v=0.3.3";
-import { VolcanoControl } from "./control.js?v=0.3.3";
-import { PresetRunner } from "./execution.js?v=0.3.3";
-import { GitPresetSource, calculatePresetSchedule } from "./presets.js?v=0.3.3";
-import { APP_VERSION } from "./version.js?v=0.3.3";
-import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js?v=0.3.3";
-import { SettingsRepository } from "./settings-store.js?v=0.3.3";
-import { DeviceRepository } from "./device-store.js?v=0.3.3";
-import { VolcanoReadonlyClient } from "./volcano-ble.js?v=0.3.3";
-import { assertNoFault } from "./temperature.js?v=0.3.3";
-import { createHaptics, isHapticSupported } from "./haptics.js?v=0.3.3";
-import { createFillProgress, renderBalloonSvg, renderStepTimeline, renderPresetTimelineBar } from "./fill-progress.js?v=0.3.3";
+import { CalibrationSession } from "./calibration.js?v=0.4.0";
+import { CalibrationRepository } from "./calibration-store.js?v=0.4.0";
+import { BleDiagnostics } from "./ble-diagnostics.js?v=0.4.0";
+import { canPollIdleStatus, createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "./connection-health.js?v=0.4.0";
+import { VolcanoControl } from "./control.js?v=0.4.0";
+import { PresetRunner } from "./execution.js?v=0.4.0";
+import { GitPresetSource, PRESET_LIMITS, calculatePresetSchedule } from "./presets.js?v=0.4.0";
+import { PresetRepository } from "./preset-store.js?v=0.4.0";
+import { APP_VERSION } from "./version.js?v=0.4.0";
+import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js?v=0.4.0";
+import { SettingsRepository } from "./settings-store.js?v=0.4.0";
+import { DeviceRepository } from "./device-store.js?v=0.4.0";
+import { VolcanoReadonlyClient } from "./volcano-ble.js?v=0.4.0";
+import { assertNoFault } from "./temperature.js?v=0.4.0";
+import { createHaptics, isHapticSupported } from "./haptics.js?v=0.4.0";
+import { createFillProgress, renderBalloonSvg, renderStepTimeline, renderPresetTimelineBar } from "./fill-progress.js?v=0.4.0";
 
 const byId = id => document.getElementById(id);
 const IDLE_STATUS_POLL_MS = 2000;
@@ -64,6 +65,13 @@ function stopConnectingMessages() {
 const state = {
   view: "run",
   catalog: [],
+  bootstrapCatalog: null,
+  presetSource: "bootstrap",
+  presetRepository: new PresetRepository(),
+  presetStoreError: null,
+  bootstrapError: null,
+  presetDraft: null,
+  presetDeleteId: null,
   selectedPresetId: null,
   repository: new CalibrationRepository(),
   settingsRepository: new SettingsRepository(),
@@ -82,6 +90,7 @@ const state = {
   calibrationSession: null,
   calibrationSnapshot: null,
   calibrationDraft: null,
+  calibrationEditId: null,
   pendingCalibration: null,
   pendingStart: null,
   pendingManualCommand: null,
@@ -255,6 +264,55 @@ function activeProfile() {
   return state.calibrationState.profiles.find(profile => profile.id === state.calibrationState.activeProfileId) ?? null;
 }
 
+async function reconcilePresetSelection(preferredId = state.selectedPresetId, { persist = true } = {}) {
+  const nextId = state.catalog.find(preset => preset.id === preferredId)?.id ?? state.catalog[0]?.id ?? null;
+  state.selectedPresetId = nextId;
+  if (persist && state.settings.lastPresetId !== nextId) {
+    state.settings = await state.settingsRepository.setLastPreset(nextId);
+  }
+  return nextId;
+}
+
+function numericFormValue(data, key) {
+  const raw = String(data.get(key) ?? "").trim();
+  return raw === "" ? Number.NaN : Number(raw);
+}
+
+function presetDraftFromForm(form) {
+  const data = new FormData(form);
+  return {
+    id: state.presetDraft?.id ?? null,
+    name: String(data.get("name") ?? "").trim(),
+    steps: (state.presetDraft?.steps ?? []).map((step, index) => ({
+      temperatureC: numericFormValue(data, `temperature-${index}`),
+      sharePercent: numericFormValue(data, `share-${index}`)
+    }))
+  };
+}
+
+function calibrationDetailsFromForm(form) {
+  const data = new FormData(form);
+  const rawSeconds = String(data.get("fullFillSeconds") ?? "").trim();
+  const seconds = Number(rawSeconds);
+  const exactMs = seconds * 1000;
+  const fullFillMs = Math.round(exactMs);
+  if (rawSeconds === "" || !Number.isFinite(seconds) || exactMs <= 0 || Math.abs(exactMs - fullFillMs) > 0.000001) {
+    throw new Error("Full-fill time must be a positive number of seconds in whole-millisecond increments.");
+  }
+  return {
+    name: String(data.get("name") ?? "").trim(),
+    nominalCapacityMl: numericFormValue(data, "capacity"),
+    referenceTemperatureC: numericFormValue(data, "referenceTemperature"),
+    fullFillMs
+  };
+}
+
+function evenlyDistributedShares(count) {
+  const baseBasisPoints = Math.floor(10000 / count);
+  const remainder = 10000 % count;
+  return Array.from({ length: count }, (_, index) => (baseBasisPoints + (index < remainder ? 1 : 0)) / 100);
+}
+
 function currentSchedule() {
   const preset = selectedPreset();
   const profile = activeProfile();
@@ -304,7 +362,13 @@ function calibrationStartReady() {
 }
 
 function timingEditLocked() {
-  return Boolean(state.pendingStart) || Boolean(state.pendingManualCommand) || state.manualCommandRunning || Boolean(state.runner?.active) || ["stopping", "unknown"].includes(state.runner?.state) || Boolean(state.calibrationSession?.active) || ["stopping", "unknown"].includes(state.calibrationSession?.state);
+  return Boolean(state.pendingStart) || Boolean(state.pendingManualCommand) || state.manualCommandRunning || sequenceWorkflowActive() || Boolean(state.pendingCalibration);
+}
+
+function assertLocalDataEditReady() {
+  if (timingEditLocked()) {
+    throw new Error("Local edits are locked during active or uncertain workflows, Start/Manual review, Manual commands, and pending calibration saves.");
+  }
 }
 
 function showToast(message) {
@@ -516,23 +580,68 @@ function renderRunView() {
     <p class="callout callout-warning">Keep this app open and your screen unlocked. Backgrounding aborts the sequence. Stop commands can fail if Bluetooth drops; always verify the device physically.</p>`;
 }
 
+function renderPresetEditor() {
+  const draft = state.presetDraft;
+  if (!draft) return "";
+  const locked = timingEditLocked();
+  const totalShare = draft.steps.reduce((total, step) => total + (Number.isFinite(step.sharePercent) ? step.sharePercent : 0), 0);
+  return `<section class="card editor-card" id="preset-editor">
+    <div class="card-header"><div><h2>${draft.id ? "Edit local preset" : "New local preset"}</h2><p class="muted">Timing stays calibration/share-based. Shares must be greater than 0 and total exactly 100.00%.</p></div><span class="badge badge-neutral">IndexedDB</span></div>
+    <form id="preset-editor-form" class="form-grid">
+      <fieldset class="editor-fields field-full" ${locked ? "disabled" : ""}>
+        <label class="field">Preset name<input class="input" name="name" data-preset-field="name" required maxlength="${PRESET_LIMITS.maxNameLength}" value="${escapeHtml(draft.name)}" placeholder="e.g. Evening routine"></label>
+        <div class="preset-step-editor">
+          ${draft.steps.map((step, index) => `<div class="preset-step-editor-row">
+            <span class="step-number">${index + 1}</span>
+            <label class="field">Temperature (°C)<input class="input" name="temperature-${index}" data-preset-field="temperatureC" data-preset-index="${index}" type="number" min="${PRESET_LIMITS.minTemperatureC}" max="${PRESET_LIMITS.maxTemperatureC}" step="0.1" required value="${escapeHtml(step.temperatureC)}"></label>
+            <label class="field">Share (%)<input class="input" name="share-${index}" data-preset-field="sharePercent" data-preset-index="${index}" type="number" min="0.01" max="100" step="0.01" required value="${escapeHtml(step.sharePercent)}"></label>
+            <button class="button button-secondary button-compact" data-action="remove-preset-step" data-index="${index}" type="button" ${draft.steps.length === 1 ? "disabled" : ""}>Remove</button>
+          </div>`).join("")}
+        </div>
+        <p class="share-total ${Math.abs(totalShare - 100) < 0.000001 ? "valid" : "invalid"}" id="preset-share-total">Total shares: ${totalShare.toFixed(2)}%</p>
+        <div class="button-row"><button class="button button-secondary button-compact" data-action="add-preset-step" type="button" ${draft.steps.length >= PRESET_LIMITS.maxSteps ? "disabled" : ""}>Add step</button><button class="button button-secondary button-compact" data-action="distribute-preset-shares" type="button">Distribute evenly</button></div>
+      </fieldset>
+      ${locked ? `<p class="callout callout-warning field-full">Editing is locked until the active or uncertain workflow and any reviews/commands are cleared.</p>` : ""}
+      <div class="button-row field-full"><button class="button button-primary" type="submit" ${locked ? "disabled" : ""}>Save local preset</button><button class="button button-secondary" data-action="cancel-preset-edit" type="button">Cancel</button></div>
+    </form>
+  </section>`;
+}
+
+function renderBootstrapReference() {
+  if (state.presetSource !== "local" || !state.bootstrapCatalog) return "";
+  return `<details class="card bootstrap-reference"><summary><strong>Public Git bootstrap reference</strong><span class="muted">Read-only; never overwrites this local library automatically</span></summary>
+    <div class="reference-list">${state.bootstrapCatalog.map(preset => `<div><strong>${escapeHtml(preset.name)}</strong><span class="muted">${escapeHtml(preset.id)} · ${preset.steps.map(step => `${step.temperatureC} °C at ${step.sharePercent.toFixed(2)}%`).join(" → ")}</span></div>`).join("") || `<p class="muted">The public catalog is empty.</p>`}</div>
+  </details>`;
+}
+
 function renderPresetsView() {
   const profile = activeProfile();
-  return `<div class="section-heading"><div><span class="eyebrow">Specimen Library</span><h2>Growth Recipes</h2><p>Public, non-private definitions. Add or rename presets through Git; this list is read-only on your phone.</p></div><span class="badge badge-neutral">${state.catalog.length}/5 presets</span></div>
+  const locked = timingEditLocked();
+  const isLocal = state.presetSource === "local";
+  const canCreate = !state.presetStoreError && !locked && !state.presetDraft && (!isLocal || state.catalog.length < PRESET_LIMITS.maxPresets);
+  const canImport = Boolean(state.bootstrapCatalog) && !state.presetStoreError && !locked && (!isLocal || state.catalog.length === 0);
+  return `<div class="section-heading"><div><span class="eyebrow">Specimen Library</span><h2>Growth Recipes</h2><p>${isLocal ? "Private local recipes. Create, rename, edit, and delete them in this browser." : "Read-only Git bootstrap. Copy it once or create a local recipe to start your private library."}</p></div><span class="badge badge-neutral">${state.catalog.length}/${PRESET_LIMITS.maxPresets} · ${isLocal ? "Local" : "Git bootstrap"}</span></div>
+    ${state.presetStoreError ? `<p class="callout callout-danger">Local preset storage could not be loaded: ${escapeHtml(state.presetStoreError)} Local creation/import is disabled to protect existing data.</p>` : ""}
+    ${state.bootstrapError ? `<p class="callout callout-warning">Git bootstrap unavailable: ${escapeHtml(state.bootstrapError)}${isLocal ? " Your local library is unaffected." : ""}</p>` : ""}
+    ${locked ? `<p class="callout callout-warning">Local preset editing is locked during active or uncertain workflows, reviews, Manual commands, and pending calibration saves.</p>` : ""}
+    <div class="button-row library-actions"><button class="button button-primary" data-action="new-preset" type="button" ${canCreate ? "" : "disabled"}>New local preset</button>${!isLocal || state.catalog.length === 0 ? `<button class="button button-secondary" data-action="import-bootstrap-presets" type="button" ${canImport ? "" : "disabled"}>${isLocal ? "Copy Git to empty library" : "Copy Git to local"}</button>` : ""}</div>
+    ${renderPresetEditor()}
     <div class="preset-grid">${state.catalog.map(preset => {
       let duration = null;
       if (profile) {
         try { duration = calculatePresetSchedule(preset, profile.fullFillMs, { deflationCompensationMs: state.settings.deflationCompensationMs }).totalDurationMs; } catch {}
       }
+      const confirmingDelete = state.presetDeleteId === preset.id;
       return `<article class="card preset-card ${preset.id === state.selectedPresetId ? "selected" : ""}">
-        <div class="preset-card-header"><div><span class="eyebrow">${escapeHtml(preset.id)}</span><h3>${escapeHtml(preset.name)}</h3></div><span class="badge badge-neutral">Git</span></div>
+        <div class="preset-card-header"><div><span class="eyebrow">${escapeHtml(preset.id)}</span><h3>${escapeHtml(preset.name)}</h3></div><span class="badge badge-neutral">${isLocal ? "Local" : "Git"}</span></div>
         ${renderPresetTimelineBar(preset)}
         <ol class="step-list">${preset.steps.map((step, index) => `<li class="step-item"><span class="step-number">${index + 1}</span><span class="step-temp">${step.temperatureC} °C</span><span class="step-meta">${step.sharePercent.toFixed(2)}%</span></li>`).join("")}</ol>
         <div class="run-summary"><span class="muted">Estimated active fill · includes ${formatDuration(state.settings.deflationCompensationMs)} top-up / step</span><strong>${duration === null ? "Calibrate for timing" : formatDuration(duration)}</strong></div>
-        <button class="button button-secondary" data-action="use-preset" data-id="${escapeHtml(preset.id)}" type="button">Use this preset</button>
+        ${confirmingDelete ? `<p class="callout callout-warning">Delete “${escapeHtml(preset.name)}” from this browser? This cannot be undone.</p><div class="button-row"><button class="button button-danger" data-action="confirm-delete-preset" data-id="${escapeHtml(preset.id)}" type="button" ${locked ? "disabled" : ""}>Confirm delete</button><button class="button button-secondary" data-action="cancel-delete-preset" type="button">Cancel</button></div>` : `<div class="button-row"><button class="button button-secondary" data-action="use-preset" data-id="${escapeHtml(preset.id)}" type="button">Use this preset</button>${isLocal ? `<button class="button button-secondary" data-action="edit-preset" data-id="${escapeHtml(preset.id)}" type="button" ${locked ? "disabled" : ""}>Edit</button><button class="button button-danger" data-action="delete-preset" data-id="${escapeHtml(preset.id)}" type="button" ${locked ? "disabled" : ""}>Delete</button>` : ""}</div>`}
       </article>`;
     }).join("")}</div>
-    ${state.catalog.length === 0 ? `<div class="card empty-state">No valid bootstrap presets were loaded.</div>` : ""}`;
+    ${state.catalog.length === 0 ? `<div class="card empty-state">${isLocal ? "Your local library is empty. Create a preset or copy the public Git reference." : "No valid bootstrap presets were loaded."}</div>` : ""}
+    ${renderBootstrapReference()}`;
 }
 
 function renderCalibrationSession(snapshot) {
@@ -553,30 +662,48 @@ function renderCalibrationSession(snapshot) {
   </section>`;
 }
 
+function renderCalibrationEditor(profile) {
+  if (state.calibrationEditId !== profile.id) return "";
+  const locked = timingEditLocked();
+  return `<form id="calibration-edit-form" class="form-grid calibration-editor" data-id="${escapeHtml(profile.id)}">
+    <h3 class="field-full">Edit calibration details</h3>
+    <p class="muted field-full">Direct entry is an estimate, not a new measurement. Saving changes local schedule previews only; it sends no BLE commands.</p>
+    <label class="field field-full">Balloon name<input class="input" name="name" required maxlength="80" value="${escapeHtml(profile.name)}" ${locked ? "disabled" : ""}></label>
+    <label class="field">Nominal capacity (mL)<input class="input" name="capacity" type="number" min="1" step="1" required value="${escapeHtml(profile.nominalCapacityMl)}" ${locked ? "disabled" : ""}></label>
+    <label class="field">Reference temperature (°C)<input class="input" name="referenceTemperature" type="number" min="40" max="230" step="0.1" required value="${escapeHtml(profile.referenceTemperatureC)}" ${locked ? "disabled" : ""}></label>
+    <label class="field field-full">Full-fill time (seconds)<input class="input" name="fullFillSeconds" type="number" min="0.001" step="0.001" required value="${escapeHtml(profile.fullFillMs / 1000)}" ${locked ? "disabled" : ""}></label>
+    <div class="button-row field-full"><button class="button button-primary" type="submit" ${locked ? "disabled" : ""}>Save details locally</button><button class="button button-secondary" data-action="cancel-calibration-edit" type="button">Cancel</button></div>
+  </form>`;
+}
+
 function renderCalibrateView() {
   const snapshot = state.calibrationSession?.snapshot() ?? state.calibrationSnapshot;
   const draft = state.calibrationDraft;
+  const locked = timingEditLocked();
   const guidance = !state.connected
     ? "Connect the Volcano first. After connection, the app will heat to the reference temperature, wait for your fill command, then wait for “Balloon full”."
     : !hasFreshCompleteStatus()
       ? "Refresh status or reconnect before calibrating. Once ready, the app will heat to the reference temperature, wait for your fill command, then wait for “Balloon full”."
       : "The app will heat to the reference temperature, wait for your fill command, then wait for “Balloon full”.";
-  return `<div class="section-heading"><div><span class="eyebrow">Specimen Preparation</span><h2>Culture Calibration</h2><p>Profiles save automatically in this browser. Recalibrate whenever the balloon changes.</p></div><span class="badge">IndexedDB</span></div>
+  return `<div class="section-heading"><div><span class="eyebrow">Specimen Preparation</span><h2>Culture Calibration</h2><p>Profiles save automatically in this browser. Edit known details directly or use guided recalibration when the balloon changes.</p></div><span class="badge">IndexedDB</span></div>
+    ${locked ? `<p class="callout callout-warning">Calibration editing is locked during active or uncertain workflows, reviews, Manual commands, and pending calibration saves.</p>` : ""}
     ${state.pendingCalibration ? `<section class="card"><h2>Calibration measured</h2><p class="muted">The device stopped, but the local save needs attention.</p><p class="callout callout-warning">Measured active fill: ${formatDuration(state.pendingCalibration.fullFillMs)}</p><div class="button-row"><button class="button button-primary" data-action="save-pending-calibration" type="button">Save on this iPhone</button></div></section>` : ""}
     ${snapshot && (snapshot.active || ["ready", "stopping", "unknown", "aborted"].includes(snapshot.state)) ? renderCalibrationSession(snapshot) : ""}
     <div class="profile-grid">${state.calibrationState.profiles.map(profile => `<article class="card profile-card ${profile.id === state.calibrationState.activeProfileId ? "selected" : ""}">
       <div class="profile-row"><div><h3>${escapeHtml(profile.name)}</h3><p class="muted">${profile.nominalCapacityMl} mL · ${profile.referenceTemperatureC} °C reference</p></div>${profile.id === state.calibrationState.activeProfileId ? `<span class="badge">Active</span>` : ""}</div>
-      <div class="run-summary"><span class="muted">Measured full fill</span><strong>${formatDuration(profile.fullFillMs)}</strong></div>
+      <div class="run-summary"><span class="muted">Estimated full fill</span><strong>${formatDuration(profile.fullFillMs)}</strong></div>
       <p class="muted">Updated ${escapeHtml(formatDate(profile.updatedAt ?? profile.createdAt))}</p>
-      <div class="button-row"><button class="button button-secondary" data-action="select-profile" data-id="${escapeHtml(profile.id)}" type="button">Use profile</button><button class="button button-secondary" data-action="recalibrate-profile" data-id="${escapeHtml(profile.id)}" type="button">Recalibrate</button></div>
+      ${renderCalibrationEditor(profile)}
+      <div class="button-row"><button class="button button-secondary" data-action="select-profile" data-id="${escapeHtml(profile.id)}" type="button">Use profile</button><button class="button button-secondary" data-action="edit-profile" data-id="${escapeHtml(profile.id)}" type="button" ${locked ? "disabled" : ""}>Edit details</button><button class="button button-secondary" data-action="recalibrate-profile" data-id="${escapeHtml(profile.id)}" type="button" ${locked ? "disabled" : ""}>Recalibrate</button></div>
     </article>`).join("")}</div>
+    ${state.calibrationState.profiles.length === 0 ? `<div class="card empty-state">No calibration profiles yet. Use the guided form below to create one.</div>` : ""}
     ${!snapshot?.active && !["stopping", "unknown"].includes(snapshot?.state) && !state.pendingCalibration ? `<section class="card">
-      <div class="card-header"><div><h2>${draft?.id ? "Recalibrate balloon" : "New balloon profile"}</h2><p class="muted">The profile is saved only after a confirmed measurement and stop.</p></div></div>
+      <div class="card-header"><div><h2>${draft?.id ? "Recalibrate balloon" : "New balloon profile"}</h2><p class="muted">Guided calibration saves the profile only after a confirmed measurement and stop.</p></div></div>
       <form id="calibration-form" class="form-grid">
-        <label class="field field-full">Balloon name<input class="input" name="name" required maxlength="80" value="${escapeHtml(draft?.name ?? "")}" placeholder="e.g. 5 L easy valve"></label>
-        <label class="field">Nominal capacity (mL)<input class="input" name="capacity" type="number" min="1" step="1" required value="${escapeHtml(draft?.nominalCapacityMl ?? 5000)}"></label>
-        <label class="field">Reference temperature (°C)<input class="input" name="referenceTemperature" type="number" min="40" max="230" step="1" required value="${escapeHtml(draft?.referenceTemperatureC ?? 180)}"></label>
-        <div class="field-full"><button class="button button-primary" type="submit" ${calibrationStartReady() ? "" : "disabled"}>Heat for calibration</button></div>
+        <label class="field field-full">Balloon name<input class="input" name="name" required maxlength="80" value="${escapeHtml(draft?.name ?? "")}" placeholder="e.g. 5 L easy valve" ${locked ? "disabled" : ""}></label>
+        <label class="field">Nominal capacity (mL)<input class="input" name="capacity" type="number" min="1" step="1" required value="${escapeHtml(draft?.nominalCapacityMl ?? 5000)}" ${locked ? "disabled" : ""}></label>
+        <label class="field">Reference temperature (°C)<input class="input" name="referenceTemperature" type="number" min="40" max="230" step="1" required value="${escapeHtml(draft?.referenceTemperatureC ?? 180)}" ${locked ? "disabled" : ""}></label>
+        <div class="field-full"><button class="button button-primary" type="submit" ${!locked && calibrationStartReady() ? "" : "disabled"}>Heat for calibration</button></div>
       </form>
       ${activeActuators(latestStatus()) && !sequenceWorkflowActive() ? `<p class="callout callout-warning">Stop the manually controlled heater and pump before calibrating.</p>` : ""}
       <p class="callout">${escapeHtml(guidance)}</p>
@@ -1431,6 +1558,69 @@ async function clearDiagnostics() {
   render();
 }
 
+async function importBootstrapPresets() {
+  assertLocalDataEditReady();
+  if (state.presetStoreError) throw new Error("Local preset storage is unavailable; import is disabled to protect existing data.");
+  if (!state.bootstrapCatalog) throw new Error("The Git bootstrap catalog is unavailable.");
+  if (state.presetSource === "local" && state.catalog.length > 0) throw new Error("Import is only available before a local library exists or when it is empty.");
+  const catalog = await state.presetRepository.importCatalog({ schemaVersion: 1, presets: state.bootstrapCatalog });
+  state.catalog = catalog.presets;
+  state.presetSource = "local";
+  state.presetDraft = null;
+  state.presetDeleteId = null;
+  await reconcilePresetSelection();
+  state.error = null;
+  state.message = "Git presets copied to your local library. Nothing was uploaded.";
+  render();
+  showToast("Local preset library created");
+}
+
+async function savePresetDraft(draft) {
+  assertLocalDataEditReady();
+  if (state.presetStoreError) throw new Error("Local preset storage is unavailable.");
+  const saved = draft.id
+    ? await state.presetRepository.updatePreset(draft.id, draft)
+    : await state.presetRepository.createPreset(draft);
+  const catalog = state.presetRepository.snapshot();
+  state.catalog = catalog.presets;
+  state.presetSource = "local";
+  state.presetDraft = null;
+  state.presetDeleteId = null;
+  await reconcilePresetSelection(saved.id);
+  state.error = null;
+  state.message = "Local preset saved. Schedule previews are up to date.";
+  render();
+  showToast("Preset saved locally");
+}
+
+async function deletePreset(presetId) {
+  assertLocalDataEditReady();
+  const deletingSelected = state.selectedPresetId === presetId;
+  const catalog = await state.presetRepository.deletePreset(presetId);
+  state.catalog = catalog.presets;
+  state.presetDeleteId = null;
+  state.presetDraft = null;
+  await reconcilePresetSelection(deletingSelected ? null : state.selectedPresetId);
+  state.error = null;
+  state.message = "Local preset deleted. Your selection and previews were updated.";
+  render();
+  showToast("Preset deleted locally");
+}
+
+async function saveCalibrationDetails(form) {
+  assertLocalDataEditReady();
+  const profileId = state.calibrationEditId;
+  if (!profileId) throw new Error("Choose a calibration profile to edit.");
+  const details = calibrationDetailsFromForm(form);
+  await state.repository.updateProfile(profileId, details);
+  refreshCalibrationState();
+  state.calibrationEditId = null;
+  state.error = null;
+  state.message = "Calibration details saved locally. Schedule previews are up to date.";
+  render();
+  showToast("Calibration details saved locally");
+}
+
 async function handleAction(button) {
   const action = button.dataset.action;
   if (action === "navigate") {
@@ -1446,9 +1636,64 @@ async function handleAction(button) {
     render();
   } else if (action === "use-preset") {
     state.haptics.play("tap");
-    state.selectedPresetId = button.dataset.id;
-    state.settings = await state.settingsRepository.setLastPreset(state.selectedPresetId);
+    if (!state.catalog.some(preset => preset.id === button.dataset.id)) throw new Error("Preset does not exist in the active catalog.");
+    await reconcilePresetSelection(button.dataset.id);
     state.view = "run";
+    render();
+  } else if (action === "new-preset") {
+    state.haptics.play("tap");
+    assertLocalDataEditReady();
+    state.presetDraft = { id: null, name: "", steps: [{ temperatureC: 180, sharePercent: 100 }] };
+    state.presetDeleteId = null;
+    state.view = "presets";
+    render();
+  } else if (action === "edit-preset") {
+    state.haptics.play("tap");
+    assertLocalDataEditReady();
+    const preset = state.catalog.find(candidate => candidate.id === button.dataset.id);
+    if (!preset || state.presetSource !== "local") throw new Error("Local preset does not exist.");
+    state.presetDraft = structuredClone(preset);
+    state.presetDeleteId = null;
+    render();
+  } else if (action === "cancel-preset-edit") {
+    state.haptics.play("tap");
+    state.presetDraft = null;
+    render();
+  } else if (action === "add-preset-step") {
+    state.haptics.play("tap");
+    assertLocalDataEditReady();
+    if (!state.presetDraft || state.presetDraft.steps.length >= PRESET_LIMITS.maxSteps) return;
+    const previous = state.presetDraft.steps.at(-1);
+    state.presetDraft.steps.push({ temperatureC: previous.temperatureC, sharePercent: 0 });
+    render();
+  } else if (action === "remove-preset-step") {
+    state.haptics.play("tap");
+    assertLocalDataEditReady();
+    if (!state.presetDraft || state.presetDraft.steps.length <= 1) return;
+    state.presetDraft.steps.splice(Number(button.dataset.index), 1);
+    render();
+  } else if (action === "distribute-preset-shares") {
+    state.haptics.play("tap");
+    assertLocalDataEditReady();
+    if (!state.presetDraft) return;
+    const shares = evenlyDistributedShares(state.presetDraft.steps.length);
+    state.presetDraft.steps.forEach((step, index) => { step.sharePercent = shares[index]; });
+    render();
+  } else if (action === "import-bootstrap-presets") {
+    state.haptics.play("confirm");
+    await importBootstrapPresets();
+  } else if (action === "delete-preset") {
+    state.haptics.play("tap");
+    assertLocalDataEditReady();
+    state.presetDeleteId = button.dataset.id;
+    state.presetDraft = null;
+    render();
+  } else if (action === "confirm-delete-preset") {
+    state.haptics.play("confirm");
+    await deletePreset(button.dataset.id);
+  } else if (action === "cancel-delete-preset") {
+    state.haptics.play("tap");
+    state.presetDeleteId = null;
     render();
   } else if (action === "request-start") {
     state.haptics.play("tap");
@@ -1519,8 +1764,24 @@ async function handleAction(button) {
     render();
   } else if (action === "recalibrate-profile") {
     state.haptics.play("tap");
-    state.calibrationDraft = state.calibrationState.profiles.find(profile => profile.id === button.dataset.id);
+    assertLocalDataEditReady();
+    const profile = state.calibrationState.profiles.find(candidate => candidate.id === button.dataset.id);
+    if (!profile) throw new Error("Calibration profile does not exist.");
+    state.calibrationDraft = structuredClone(profile);
+    state.calibrationEditId = null;
     state.view = "calibrate";
+    render();
+  } else if (action === "edit-profile") {
+    state.haptics.play("tap");
+    assertLocalDataEditReady();
+    if (!state.calibrationState.profiles.some(profile => profile.id === button.dataset.id)) throw new Error("Calibration profile does not exist.");
+    state.calibrationEditId = button.dataset.id;
+    state.calibrationDraft = null;
+    state.view = "calibrate";
+    render();
+  } else if (action === "cancel-calibration-edit") {
+    state.haptics.play("tap");
+    state.calibrationEditId = null;
     render();
   } else if (action === "start-filling") {
     state.haptics.play("confirm");
@@ -1560,11 +1821,11 @@ document.addEventListener("click", event => {
 
 document.addEventListener("change", event => {
   if (event.target.id === "run-preset") {
-    state.selectedPresetId = event.target.value;
-    state.settingsRepository.setLastPreset(state.selectedPresetId).then(settings => {
-      state.settings = settings;
-      render();
-    }).catch(handleError);
+    if (!state.catalog.some(preset => preset.id === event.target.value)) {
+      handleError(new Error("Preset does not exist in the active catalog."));
+      return;
+    }
+    reconcilePresetSelection(event.target.value).then(() => render()).catch(handleError);
   } else if (event.target.id === "run-profile") {
     state.repository.setActiveProfile(event.target.value).then(() => {
       refreshCalibrationState();
@@ -1574,13 +1835,39 @@ document.addEventListener("change", event => {
 });
 
 document.addEventListener("input", event => {
-  if (event.target.id !== "manual-target-input") return;
-  state.manualTargetC = event.target.value === "" ? null : Number(event.target.value);
+  if (event.target.id === "manual-target-input") {
+    state.manualTargetC = event.target.value === "" ? null : Number(event.target.value);
+    return;
+  }
+  const field = event.target.dataset?.presetField;
+  if (!field || !state.presetDraft) return;
+  if (field === "name") {
+    state.presetDraft.name = event.target.value;
+  } else if (["temperatureC", "sharePercent"].includes(field)) {
+    const index = Number(event.target.dataset.presetIndex);
+    if (!state.presetDraft.steps[index]) return;
+    state.presetDraft.steps[index][field] = event.target.value === "" ? Number.NaN : Number(event.target.value);
+  }
+  const total = state.presetDraft.steps.reduce((sum, step) => sum + (Number.isFinite(step.sharePercent) ? step.sharePercent : 0), 0);
+  const totalElement = byId("preset-share-total");
+  if (totalElement) {
+    totalElement.textContent = `Total shares: ${total.toFixed(2)}%`;
+    totalElement.classList.toggle("valid", Math.abs(total - 100) < 0.000001);
+    totalElement.classList.toggle("invalid", Math.abs(total - 100) >= 0.000001);
+  }
 });
 
 document.addEventListener("submit", event => {
-  if (!["calibration-form", "timing-settings-form", "manual-target-form"].includes(event.target.id)) return;
+  if (!["preset-editor-form", "calibration-edit-form", "calibration-form", "timing-settings-form", "manual-target-form"].includes(event.target.id)) return;
   event.preventDefault();
+  if (event.target.id === "preset-editor-form") {
+    savePresetDraft(presetDraftFromForm(event.target)).catch(handleError);
+    return;
+  }
+  if (event.target.id === "calibration-edit-form") {
+    saveCalibrationDetails(event.target).catch(handleError);
+    return;
+  }
   if (event.target.id === "timing-settings-form") {
     saveTimingSettings(event.target).catch(handleError);
     return;
@@ -1656,8 +1943,9 @@ setInterval(() => pollIdleStatus().catch(handleError), IDLE_STATUS_POLL_MS);
 
 async function initialize() {
   try {
-    const [catalog, , settings, savedDevice] = await Promise.all([
-      new GitPresetSource().list(),
+    const [bootstrapResult, localResult, , settings, savedDevice] = await Promise.all([
+      new GitPresetSource().list().then(catalog => ({ catalog }), error => ({ error })),
+      state.presetRepository.load().then(catalog => ({ catalog }), error => ({ error })),
       state.repository.load(),
       state.settingsRepository.load(),
       state.deviceRepository.load().catch(error => {
@@ -1668,9 +1956,21 @@ async function initialize() {
         state.diagnosticsError = error instanceof Error ? error.message : String(error);
       })
     ]);
-    state.catalog = catalog.presets;
+    if (bootstrapResult.error) {
+      state.bootstrapError = bootstrapResult.error instanceof Error ? bootstrapResult.error.message : String(bootstrapResult.error);
+      state.bootstrapCatalog = null;
+    } else {
+      state.bootstrapCatalog = bootstrapResult.catalog.presets;
+    }
+    if (localResult.error) {
+      state.presetStoreError = localResult.error instanceof Error ? localResult.error.message : String(localResult.error);
+    }
+    const localCatalog = localResult.error ? null : localResult.catalog;
+    state.presetSource = localCatalog !== null ? "local" : "bootstrap";
+    state.catalog = localCatalog !== null ? localCatalog.presets : state.bootstrapCatalog ?? [];
     state.settings = settings;
-    state.selectedPresetId = state.catalog.find(preset => preset.id === settings.lastPresetId)?.id ?? state.catalog[0]?.id ?? null;
+    state.selectedPresetId = settings.lastPresetId;
+    await reconcilePresetSelection(state.selectedPresetId, { persist: false });
     state.savedDevice = savedDevice;
     refreshCalibrationState();
     state.message = "Workspace ready! Your Volcano is standing by, looking impressive.";

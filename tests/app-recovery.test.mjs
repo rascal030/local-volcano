@@ -762,6 +762,19 @@ test("active calibration disables Manual commands and global Stop retains owners
   await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Culture Calibration"), "calibration view");
   submitForm(dom, "calibration-form", { name: "Test balloon", capacity: "5000", referenceTemperature: "180" });
   await waitFor(() => fake.writes.includes(VOLCANO_UUIDS.heaterOn), "active calibration heater");
+
+  clickAction(dom, "navigate", { view: "presets" });
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Growth Recipes"), "Presets view during calibration");
+  assert.match(dom.elements.get("main-content").innerHTML, /data-action="new-preset"[^>]*disabled/);
+  const writesBeforeLocalEdits = fake.writes.length;
+  submitForm(dom, "preset-editor-form", { name: "Blocked edit" });
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Local edits are locked"), "preset editor lock");
+  assert.equal(fake.writes.length, writesBeforeLocalEdits);
+  clickAction(dom, "navigate", { view: "calibrate" });
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Culture Calibration"), "Calibrate view during active calibration");
+  assert.match(dom.elements.get("main-content").innerHTML, /data-action="edit-profile"[^>]*disabled/);
+  assert.match(dom.elements.get("main-content").innerHTML, /data-action="recalibrate-profile"[^>]*disabled/);
+
   await openManual(dom);
   assert.match(dom.elements.get("main-content").innerHTML, /data-action="manual-heater-off"[^>]*disabled/);
   assert.match(dom.elements.get("main-content").innerHTML, /Stop the active preset or calibration/);

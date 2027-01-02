@@ -1,4 +1,4 @@
-import { LOCAL_KEYS, readLocalValue, writeLocalValue } from "./store.js?v=0.3.3";
+import { LOCAL_KEYS, readLocalValue, writeLocalValue } from "./store.js?v=0.4.0";
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -71,45 +71,47 @@ export class CalibrationRepository {
 
   async load() {
     const stored = await this.readValue(LOCAL_KEYS.calibrationState, null);
-    if (stored) {
+    if (stored !== null) {
+      this.validateState(stored);
       this.state = stored;
-    } else {
-      const legacy = await this.readValue(LOCAL_KEYS.legacyWorkspace, null);
-      if (legacy?.calibration) {
-        const calibration = legacy.calibration;
-        this.state = {
-          profiles: [{
-            id: "legacy-calibration",
-            name: calibration.balloonName,
-            nominalCapacityMl: calibration.nominalCapacityMl,
-            referenceTemperatureC: calibration.referenceTemperatureC,
-            fullFillMs: calibration.fullFillMs,
-            createdAt: this.now().toISOString()
-          }],
-          activeProfileId: "legacy-calibration"
-        };
-        await this.persist();
-      }
+      return this.snapshot();
+    }
+    const legacy = await this.readValue(LOCAL_KEYS.legacyWorkspace, null);
+    if (legacy?.calibration) {
+      const calibration = legacy.calibration;
+      await this.commit({
+        profiles: [{
+          id: "legacy-calibration",
+          name: calibration.balloonName,
+          nominalCapacityMl: calibration.nominalCapacityMl,
+          referenceTemperatureC: calibration.referenceTemperatureC,
+          fullFillMs: calibration.fullFillMs,
+          createdAt: this.now().toISOString()
+        }],
+        activeProfileId: "legacy-calibration"
+      });
     }
     this.validateState();
     return this.snapshot();
   }
 
-  validateState() {
-    if (!isRecord(this.state) || !Array.isArray(this.state.profiles)) {
+  validateState(state = this.state) {
+    if (!isRecord(state) || !Array.isArray(state.profiles)) {
       throw new Error("Stored calibration state is invalid.");
     }
-    for (const profile of this.state.profiles) {
+    for (const profile of state.profiles) {
       assertValidCalibrationProfile(profile);
     }
-    if (this.state.activeProfileId !== null && !this.activeProfile) {
+    if (state.activeProfileId !== null && !state.profiles.some(profile => profile.id === state.activeProfileId)) {
       throw new Error("Active calibration profile does not exist.");
     }
   }
 
-  async persist() {
-    this.validateState();
-    await this.writeValue(LOCAL_KEYS.calibrationState, this.state);
+  async commit(state) {
+    this.validateState(state);
+    await this.writeValue(LOCAL_KEYS.calibrationState, state);
+    this.state = state;
+    return this.snapshot();
   }
 
   async createProfile({ name, nominalCapacityMl, referenceTemperatureC, fullFillMs }) {
@@ -122,10 +124,32 @@ export class CalibrationRepository {
       createdAt: this.now().toISOString()
     };
     assertValidCalibrationProfile(profile);
-    this.state.profiles.push(profile);
-    this.state.activeProfileId = profile.id;
-    await this.persist();
+    await this.commit({
+      profiles: [...this.state.profiles, profile],
+      activeProfileId: profile.id
+    });
     return structuredClone(profile);
+  }
+
+  async updateProfile(profileId, { name, nominalCapacityMl, referenceTemperatureC, fullFillMs }) {
+    const profile = this.state.profiles.find(candidate => candidate.id === profileId);
+    if (!profile) {
+      throw new Error("Calibration profile does not exist.");
+    }
+    const updated = {
+      ...profile,
+      name: typeof name === "string" ? name.trim() : name,
+      nominalCapacityMl,
+      referenceTemperatureC,
+      fullFillMs,
+      updatedAt: this.now().toISOString()
+    };
+    assertValidCalibrationProfile(updated);
+    await this.commit({
+      profiles: this.state.profiles.map(candidate => candidate.id === profileId ? updated : candidate),
+      activeProfileId: this.state.activeProfileId
+    });
+    return structuredClone(updated);
   }
 
   async recalibrate(profileId, fullFillMs) {
@@ -139,9 +163,10 @@ export class CalibrationRepository {
       updatedAt: this.now().toISOString()
     };
     assertValidCalibrationProfile(updated);
-    this.state.profiles = this.state.profiles.map(candidate => candidate.id === profileId ? updated : candidate);
-    this.state.activeProfileId = profileId;
-    await this.persist();
+    await this.commit({
+      profiles: this.state.profiles.map(candidate => candidate.id === profileId ? updated : candidate),
+      activeProfileId: profileId
+    });
     return structuredClone(updated);
   }
 
@@ -149,7 +174,6 @@ export class CalibrationRepository {
     if (!this.state.profiles.some(profile => profile.id === profileId)) {
       throw new Error("Calibration profile does not exist.");
     }
-    this.state.activeProfileId = profileId;
-    await this.persist();
+    await this.commit({ ...this.state, activeProfileId: profileId });
   }
 }

@@ -9,9 +9,10 @@ A local-first, static Web Bluetooth app for the Storz & Bickel Volcano Hybrid. T
 - Visible semantic app version in the footer and Device view, included in diagnostic reports, synchronized with `package.json`, versioned static URLs, and matching annotated main-branch tags.
 - Feature-detected automatic reconnect for a previously granted Volcano, with manual fallback and no automatic actuator commands.
 - Local last-device metadata plus last preset and active calibration-profile restoration.
-- Up to five public bootstrap presets with stable IDs, names, temperature steps, and share-of-fill timing.
+- Up to five local presets with stable IDs, names, temperature steps, and share-of-fill timing; create, rename, edit, and delete them in IndexedDB.
+- One-tap copy from the public Git bootstrap catalog, with local-first reloads and a read-only Git reference/fallback.
 - Automatic balloon-profile and calibration storage in IndexedDB, including migration of the walking skeleton’s legacy calibration.
-- Guided calibration with a manual **Balloon full** endpoint.
+- Direct editing of calibration name, capacity, reference temperature, and full-fill time, plus separate guided recalibration with a manual **Balloon full** endpoint.
 - Preset execution with pump pauses during temperature transitions.
 - Monotonic active-fill timing, cumulative millisecond rounding, and estimated schedule previews.
 - App-wide local deflation compensation, defaulting to 500 ms per step and adjustable from 0 to 10 seconds, added explicitly to every calibrated share.
@@ -27,13 +28,21 @@ A local-first, static Web Bluetooth app for the Storz & Bickel Volcano Hybrid. T
 
 ## Privacy and preset sources
 
-The app has no account system, analytics, backend, telemetry, or automatic uploads. It downloads static application files and `presets.json` only. Calibration profiles, selected settings, serial number, device status, and diagnostics remain in the browser. Diagnostic exports use a field whitelist and persistent redaction history; copying or sharing a report always requires an explicit user action.
+The app has no account system, analytics, backend, telemetry, or automatic uploads. It downloads static application files and `presets.json` only. Local presets, calibration profiles, selected settings, serial number, device status, and diagnostics remain in the browser. Diagnostic exports use a field whitelist and persistent redaction history; copying or sharing a report always requires an explicit user action.
 
-`presets.json` is a **bootstrap source**, not a permanent requirement. `GitPresetSource` and `LocalPresetSource` expose the same catalog interface, so a local IndexedDB or manual-import source can replace or supplement the public file later without changing the execution engine.
+`presets.json` is a **bootstrap source**, not a permanent requirement. On first landing, when no local library exists, the app uses the public catalog read-only. **Copy Git to local** explicitly creates an IndexedDB library; **New local preset** can instead start a library with one new recipe. After that, the local library is authoritative—even when empty or Git is unavailable—and the public catalog appears only as a read-only reference. A local read failure disables creation/import to avoid overwriting unreadable data. Local edits never create Git commits or upload private content.
 
-The public catalog accepts only `schemaVersion`, `presets`, `id`, `name`, `steps`, `temperatureC`, and `sharePercent`. Unknown fields are rejected to reduce the chance of accidentally committing private metadata. Presets are limited to five, steps to twelve, temperatures to 40–230 °C, and shares must total exactly 100%.
+The public and local catalogs share the same validation: only `schemaVersion`, `presets`, `id`, `name`, `steps`, `temperatureC`, and `sharePercent` are accepted. Unknown fields are rejected to reduce the chance of accidentally committing private metadata. Presets are limited to five, steps to twelve, names to 80 characters, temperatures to 40–230 °C, and shares must be positive and total exactly 100%. Renaming preserves the preset ID. Deleting the selected preset saves the first remaining preset as the fallback, or `null` when the local library becomes empty.
 
-IndexedDB is specific to the current browser and website origin. It does not sync between devices. Clearing website data or reinstalling Bluefy can erase local profiles, compensation, and saved device metadata. Saved device ID/name/model/serial/firmware and last-connected time stay local, join diagnostic redaction history, and can be erased with **Forget saved metadata**. Compensation and device metadata are never added to public presets, diagnostic reports, analytics, or uploads.
+IndexedDB is specific to the current browser and website origin. It does not sync between devices. Clearing website data or reinstalling Bluefy can erase local presets, profiles, compensation, and saved device metadata. Saved device ID/name/model/serial/firmware and last-connected time stay local, join diagnostic redaction history, and can be erased with **Forget saved metadata**. Local presets, calibration details, compensation, and device metadata are never added to public presets, diagnostic reports, analytics, or uploads.
+
+## Local presets and direct calibration editing
+
+The Presets editor supports 1–12 temperature/share steps, exact share totals, even distribution, stable IDs, and confirmed deletion. It does not expose per-step durations or a total-time override: schedules remain calibrated full-fill time distributed by shares, plus the existing per-step deflation compensation. Saving refreshes the Run and preset-card previews.
+
+Each calibration card separates **Edit details** from **Recalibrate**. Direct editing changes the name, nominal capacity, reference temperature, and estimated full-fill seconds without connecting or sending target/heater/pump commands. Seconds are converted only to exact positive integer milliseconds; fractional-millisecond input is rejected. ID and creation time are preserved, update time is set, and candidate data is persisted before in-memory success is shown. Guided recalibration retains its existing BLE heating, manual endpoint, Stop, and confirmation workflow.
+
+Preset and calibration editors are locked during active, stopping, or unknown workflows, Start/Manual review, Manual commands, and pending calibration saves. Submit handlers revalidate the lock. Repository writes are candidate-based and atomic from the app’s perspective: failed IndexedDB writes do not replace in-memory state or report success.
 
 ## Automatic reconnect and restored defaults
 
@@ -78,7 +87,7 @@ Calibration time remains an estimate of balloon volume, not a direct volume meas
 
 - Dedicated heater/pump on/off characteristics; no toggle commands and no PRJSTAT writes.
 - Target writes use the confirmed four-byte little-endian encoding.
-- Compensation edits are local and locked during Start/Manual review, Manual commands, active or uncertain execution, and calibration. Start captures the reviewed preset, calibration endpoint, and compensation so later selector changes cannot alter the confirmed run.
+- Compensation, local preset, and calibration-detail edits are local and locked during Start/Manual review, Manual commands, active or uncertain execution, calibration, and pending calibration saves. Start captures the reviewed preset, calibration endpoint, and compensation so later selector changes cannot alter the confirmed run.
 - Base time and top-up are shown separately before Start, with the total added pump time and an overfill warning.
 - All application-issued GATT operations share one serialized queue per connection generation and are polled for confirmation instead of assuming an immediate status update.
 - Control reuses the client’s discovered characteristics. If a direct control caller supplies none, each missing discovery receives its own queue entry and timeout rather than all eight sharing one five-second initialization budget.
@@ -106,7 +115,7 @@ Calibration time remains an estimate of balloon volume, not a direct volume meas
 - `control.js` — shared/missing characteristic initialization, actuator commands, complete status snapshots, and confirmation.
 - `connection-health.js` — pure connection health and freshness transitions.
 - `ble-diagnostics.js`, `store.js`, `calibration-store.js` — sanitized diagnostics, IndexedDB persistence, and legacy migration.
-- `presets.js`, `presets.json` — public catalog validation, source abstraction, and schedule calculation.
+- `presets.js`, `preset-store.js`, `presets.json` — shared catalog validation, local IndexedDB CRUD/import, public bootstrap source, and schedule calculation.
 - `timing.js`, `temperature.js`, `execution.js`, `calibration.js` — monotonic timing and guarded state machines.
 - `tests/` — codec, data, control, timing, execution, calibration, and DOM smoke tests.
 
@@ -119,11 +128,11 @@ npm test
 npm run check
 ```
 
-The suite covers app/package version consistency, granted-device reconnect and manual fallbacks, restored defaults, metadata persistence/redaction/Forget, zero automatic actuator writes, preset privacy validation, schedule rounding, local compensation persistence, exact top-up boundaries, reviewed-value execution and timing locks, calibration persistence and migration, active-fill clocks, BLE discovery options, per-discovery initialization timeouts, connection-scoped discovery reuse without duplicates, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction, retention, direct clipboard copy and failure fallback, Stop recovery, background aborts, Manual review/confirmed writes/immediate off/workflow exclusion/review cleanup/background Stop, idle keepalive/stale fallback/foreground recovery, notification/poll flicker prevention with zero routine page renders, latest-notification actuator safeguards, release-manifest and static-URL consistency, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
+The suite covers app/package version consistency, granted-device reconnect and manual fallbacks, restored defaults, metadata persistence/redaction/Forget, zero automatic actuator writes, public/private preset validation, local preset CRUD/import/stable IDs/exact shares/failed-write atomicity, local-first reload and Git/local-source failures, selection fallback, direct calibration editing and preview refresh, editor locking with zero editing-related actuator writes, schedule rounding, local compensation persistence, exact top-up boundaries, reviewed-value execution and timing locks, calibration persistence and migration, active-fill clocks, BLE discovery options, per-discovery initialization timeouts, connection-scoped discovery reuse without duplicates, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction, retention, direct clipboard copy and failure fallback, Stop recovery, background aborts, Manual review/confirmed writes/immediate off/workflow exclusion/review cleanup/background Stop, idle keepalive/stale fallback/foreground recovery, notification/poll flicker prevention with zero routine page renders, latest-notification actuator safeguards, release-manifest and static-URL consistency, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
 
 ## Semantic releases and version tags
 
-Releases use `vMAJOR.MINOR.PATCH` only—never commit hashes as version identifiers. Patch is for backward-compatible fixes, minor for backward-compatible features, and major for breaking changes. The published baseline was tagged `v0.2.0`; the current release is `v0.2.2`.
+Releases use `vMAJOR.MINOR.PATCH` only—never commit hashes as version identifiers. Patch is for backward-compatible fixes, minor for backward-compatible features, and major for breaking changes. The published baseline was tagged `v0.2.0`; this feature release is `v0.4.0`.
 
 Every PR changing root production JS/HTML/CSS, `presets.json`, or `package.json` must include a version bump. Create it and synchronize all release references with:
 
@@ -150,6 +159,7 @@ Active changes and backlog:
 8. [Idle status keepalive](openspec/changes/fix-idle-status-keepalive/proposal.md) — serialized foreground freshness, read-only recovery, accurate Calibrate guidance, and [acceptance tasks](openspec/changes/fix-idle-status-keepalive/tasks.md).
 9. [Semantic release tags](openspec/changes/add-semver-release-tags/proposal.md) — enforced version bumps, cache-identifying static URLs, automated annotated main tags, and [release verification](openspec/changes/add-semver-release-tags/tasks.md).
 10. [Notification status stability](openspec/changes/fix-status-notification-flicker/proposal.md) — separate complete-poll/notification state, flicker-free rendering, latest-actuator safeguards, and [acceptance tasks](openspec/changes/fix-status-notification-flicker/tasks.md).
+11. [Local presets and calibration editing](openspec/changes/add-local-presets-calibration-editing/proposal.md) — local-first CRUD/bootstrap import, direct calibration details, atomic persistence, and [implementation and acceptance tasks](openspec/changes/add-local-presets-calibration-editing/tasks.md).
 
 Review each change’s tasks for current progress. Animation and estimates remain misleading when device state is uncertain; physical acceptance is separately tracked and is never inferred from mocked tests.
 
@@ -179,8 +189,10 @@ GitHub Pages can cache an unversioned entry page for up to 10 minutes. Release m
 
 - Load every view and verify preset schedules against manual calculations, including base time plus top-up and the total added duration.
 - Verify the default 500 ms compensation, change it locally, reload to confirm IndexedDB restoration, and set 0 ms to confirm the previous unadjusted schedule returns.
-- Create and recalibrate profiles; reload and confirm automatic IndexedDB restoration.
-- Confirm no manual file workflow is required and no private fields or compensation settings appear in `presets.json`.
+- On a fresh browser profile, verify Git bootstrap is read-only; use **Copy Git to local**, then create, rename, edit, delete, and reload local presets. Verify stable IDs, exact-share validation, selection fallback, and that an empty local library remains authoritative when Git is unavailable.
+- Create, directly edit, and guided-recalibrate profiles; change every calibration field, reload and confirm automatic IndexedDB restoration, and verify schedule previews use the new endpoint plus compensation. Confirm direct editing sends no BLE commands.
+- While a workflow/review/Manual command is active or uncertain, verify local preset and calibration editors are disabled and forced submissions are rejected without actuator writes.
+- Confirm no manual file workflow is required and no private presets, calibration fields, or compensation settings appear in `presets.json`, diagnostic exports, or uploads.
 - Connect manually once, reload, and verify the saved preset/profile and device metadata return. Record whether the installed Bluefy version supports `getDevices()`; verify either one automatic reconnect or the manual fallback, with no automatic actuator activity.
 - Verify **Forget saved metadata** requires confirmation, disables later automatic attempts, leaves the current connection intact, and does not clear presets, calibration, compensation, or diagnostics.
 
