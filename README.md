@@ -20,6 +20,7 @@ A local-first, static Web Bluetooth app for the Storz & Bickel Volcano Hybrid. T
 - Queued-timeout cancellation, in-flight timeout invalidation, and late-result suppression so cancelled routine writes cannot execute later.
 - Explicit connection health and freshness indicators, last-confirmed stale session context, and generation-checked callbacks.
 - Serialized two-second read-only idle status keepalive while healthy and foregrounded, plus read-only foreground recovery; the 10-second stale safeguard remains unchanged.
+- Separate complete-poll and notification state so routine updates no longer flicker controls, while latest actuator notifications still block Starts and drive Stop.
 - Explicit reconnect and Stop recovery, with no automatic reconnection, actuator retry, or sequence resumption.
 - Bounded, sanitized BLE diagnostics stored locally with user-gesture clipboard copy, failure-only manual fallback, and confirmed clearing.
 - Explicit preset Start and Manual on/target confirmation, immediate explicit Manual off actions, persistent Stop, fault checks, and background abort.
@@ -55,6 +56,8 @@ The global Stop remains available. Hiding the page attempts pump-off then heater
 A healthy, visible, idle connection reads complete status every two seconds through the existing serialized BLE queue. Successful reads renew freshness without changing the workflow message or sending actuator commands. Polls do not overlap and stop while the page is hidden, during preset/calibration/Manual activity, or after uncertainty. Returning to the foreground requests a read-only recovery status refresh; simple staleness can clear, timeout taint still requires reconnect, and nothing resumes automatically.
 
 The existing 10-second stale detector and all BLE command timeouts are unchanged. If reads stop or fail, controls still disable and guided recovery remains available. Calibrate guidance now distinguishes disconnected, connected-but-stale, and ready states instead of always saying to connect.
+
+The last complete poll is stored separately from newer PRJSTAT notifications. Routine notifications no longer mark that poll incomplete or rebuild the page, preventing grey/clickable flicker; the source is labeled **Polled + notifications**. Notification-only state before the first complete poll still cannot enable Starts. The newest notification still controls actuator-active, fault, and service-mode Start exclusion, Stop/background safeguards, Manual fault checks, and displayed actuator state, so a heater/pump-active or service-mode notification blocks Starts immediately.
 
 ## Execution model
 
@@ -116,11 +119,11 @@ npm test
 npm run check
 ```
 
-The suite covers app/package version consistency, granted-device reconnect and manual fallbacks, restored defaults, metadata persistence/redaction/Forget, zero automatic actuator writes, preset privacy validation, schedule rounding, local compensation persistence, exact top-up boundaries, reviewed-value execution and timing locks, calibration persistence and migration, active-fill clocks, BLE discovery options, per-discovery initialization timeouts, connection-scoped discovery reuse without duplicates, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction, retention, direct clipboard copy and failure fallback, Stop recovery, background aborts, Manual review/confirmed writes/immediate off/workflow exclusion/review cleanup/background Stop, idle keepalive/stale fallback/foreground recovery, release-manifest and static-URL consistency, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
+The suite covers app/package version consistency, granted-device reconnect and manual fallbacks, restored defaults, metadata persistence/redaction/Forget, zero automatic actuator writes, preset privacy validation, schedule rounding, local compensation persistence, exact top-up boundaries, reviewed-value execution and timing locks, calibration persistence and migration, active-fill clocks, BLE discovery options, per-discovery initialization timeouts, connection-scoped discovery reuse without duplicates, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction, retention, direct clipboard copy and failure fallback, Stop recovery, background aborts, Manual review/confirmed writes/immediate off/workflow exclusion/review cleanup/background Stop, idle keepalive/stale fallback/foreground recovery, notification/poll flicker prevention with zero routine page renders, latest-notification actuator safeguards, release-manifest and static-URL consistency, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
 
 ## Semantic releases and version tags
 
-Releases use `vMAJOR.MINOR.PATCH` only—never commit hashes as version identifiers. Patch is for backward-compatible fixes, minor for backward-compatible features, and major for breaking changes. The current published baseline was tagged `v0.2.0`; this fix is `v0.2.1`.
+Releases use `vMAJOR.MINOR.PATCH` only—never commit hashes as version identifiers. Patch is for backward-compatible fixes, minor for backward-compatible features, and major for breaking changes. The published baseline was tagged `v0.2.0`; the current release is `v0.2.2`.
 
 Every PR changing root production JS/HTML/CSS, `presets.json`, or `package.json` must include a version bump. Create it and synchronize all release references with:
 
@@ -146,6 +149,7 @@ Active changes and backlog:
 7. [Manual controls](openspec/changes/add-manual-controls/proposal.md) — reviewed direct commands, immediate off, mutual exclusion, persistent/background Stop, and [implementation and physical acceptance tasks](openspec/changes/add-manual-controls/tasks.md).
 8. [Idle status keepalive](openspec/changes/fix-idle-status-keepalive/proposal.md) — serialized foreground freshness, read-only recovery, accurate Calibrate guidance, and [acceptance tasks](openspec/changes/fix-idle-status-keepalive/tasks.md).
 9. [Semantic release tags](openspec/changes/add-semver-release-tags/proposal.md) — enforced version bumps, cache-identifying static URLs, automated annotated main tags, and [release verification](openspec/changes/add-semver-release-tags/tasks.md).
+10. [Notification status stability](openspec/changes/fix-status-notification-flicker/proposal.md) — separate complete-poll/notification state, flicker-free rendering, latest-actuator safeguards, and [acceptance tasks](openspec/changes/fix-status-notification-flicker/tasks.md).
 
 Review each change’s tasks for current progress. Animation and estimates remain misleading when device state is uncertain; physical acceptance is separately tracked and is never inferred from mocked tests.
 
@@ -209,6 +213,7 @@ GitHub Pages can cache an unversioned entry page for up to 10 minutes. Release m
 - Compare Mac and iPhone/Bluefy using the same preset, balloon, and foreground conditions; record exact errors and operation timings.
 - Verify setup completes without the former aggregate `initialize` timeout. Normal client setup records characteristic-specific `discovery.*` stages; if the failure persists, export a fresh sanitized report rather than assuming the issue is fixed.
 - Leave a healthy idle connection in the foreground beyond 10 seconds and verify periodic `status.read` events keep Review & start available. Background and foreground the app, then verify a read-only refresh and no actuator activity. Separately reproduce a real stale/failure condition and verify controls disable and guided recovery remains available.
+- Watch Run and Manual through repeated notifications and complete polls: controls must not alternate grey/clickable, and the source may say **Polled + notifications** without disabling readiness. Verify a heater/pump-active notification still blocks Starts and exposes Stop, then physically verify the actuators after testing.
 - Confirm the footer, Device view, and exported report show the same `appVersion` and that it maps to the latest annotated `vX.Y.Z` main tag. Separately record iOS, Bluefy, and Volcano firmware versions plus other clients, distance, Auto-Lock, and visibility transitions. Do not commit those device-specific records to Git.
 - In Device → BLE diagnostics, tap **Copy report** and verify the sanitized JSON reaches the system clipboard without a report textarea appearing. If clipboard access is denied, verify the manual fallback appears. Confirm clearing removes only diagnostic events and any fallback, not calibration or presets.
 - Verify that notification-only values are labeled non-complete and that Start is disabled while status is stale or uncertain.

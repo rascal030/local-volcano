@@ -21,7 +21,7 @@ function createDom() {
   const ids = [
     "connection-pill", "connection-label", "connect-button", "global-stop-button",
     "global-message", "main-content", "toast", "start-modal", "start-modal-content",
-    "confirm-action-button", "heater-requested", "pump-enabled", "manual-pump-requested"
+    "confirm-action-button", "heater-requested", "pump-enabled", "manual-pump-requested", "manual-status-source", "device-status-source"
   ];
   const elements = new Map(ids.map(id => [id, element(id)]));
   const navButtons = ["run", "presets", "calibrate", "manual", "device"].map(view => {
@@ -351,7 +351,7 @@ test("app preserves stale context, recovers stop, and executes the reviewed timi
   fake.emit(VOLCANO_UUIDS.prjstat1, uint16(1));
   dom.handlers.click({ target: { closest: () => ({ dataset: { action: "navigate", view: "device" } }) } });
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(dom.elements.get("main-content").innerHTML, /Notification or last-known values/);
+  assert.match(dom.elements.get("main-content").innerHTML, /Complete poll with newer notifications/);
   assert.match(dom.elements.get("main-content").innerHTML, /<dt>PRJSTAT1<\/dt><dd>0x0001<\/dd>/);
   click("refresh-status");
   await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Complete polled status"), "complete status refresh");
@@ -918,4 +918,78 @@ test("idle polling respects hidden pages, Manual writes, and disconnect generati
   await pendingPoll;
   assert.equal(dom.elements.get("connection-label").textContent, "Disconnected");
   assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /190\.0 °C/);
+});
+
+test("routine notifications do not flicker readiness but active actuators still block starts", async t => {
+  const intervals = [];
+  const dom = createDom();
+  const fake = createFakeDevice();
+  await loadFreshApp(t, {
+    dom,
+    indexedDb: createIndexedDb({ [LOCAL_KEYS.calibrationState]: savedStorage()[LOCAL_KEYS.calibrationState] }),
+    device: fake.device,
+    query: "notification-readiness-flicker",
+    setIntervalFn: (callback, delay) => {
+      intervals.push({ callback, delay });
+      return intervals.length;
+    }
+  });
+  await connectManual(dom);
+  const idleTimer = intervals.find(interval => interval.delay === 2000);
+  assert.ok(idleTimer);
+  await openManual(dom);
+  const manualEnabled = () => !dom.elements.get("main-content").innerHTML.match(/data-action="manual-heater-on"[^>]*disabled/);
+  assert.equal(manualEnabled(), true);
+  assert.match(dom.elements.get("main-content").innerHTML, /Complete status/);
+  const main = dom.elements.get("main-content");
+  let currentHtml = main.innerHTML;
+  let renderCount = 0;
+  Object.defineProperty(main, "innerHTML", {
+    get: () => currentHtml,
+    set: value => {
+      currentHtml = value;
+      renderCount += 1;
+    }
+  });
+
+  fake.emit(VOLCANO_UUIDS.prjstat1, uint16(0));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(manualEnabled(), true);
+  assert.equal(dom.elements.get("manual-status-source").textContent, "Polled + notifications");
+  assert.equal(renderCount, 0);
+  fake.emit(VOLCANO_UUIDS.prjstat1, uint16(0));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(manualEnabled(), true);
+  assert.equal(renderCount, 0);
+  await idleTimer.callback();
+  assert.equal(manualEnabled(), true);
+  assert.equal(dom.elements.get("manual-status-source").textContent, "Complete status");
+  assert.equal(renderCount, 0);
+
+  fake.emit(VOLCANO_UUIDS.prjstat1, uint16(1));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(dom.elements.get("global-stop-button").hidden, false);
+  clickAction(dom, "navigate", { view: "run" });
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Ready when you are"), "Run view with notified heater");
+  assert.match(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
+  await openManual(dom);
+  assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /data-action="manual-heater-off"[^>]*disabled/);
+
+  fake.state.prjstat1 = 0;
+  await idleTimer.callback();
+  assert.equal(dom.elements.get("global-stop-button").hidden, true);
+  clickAction(dom, "navigate", { view: "run" });
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Ready when you are"), "Run view after complete off status");
+  assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
+
+  fake.emit(VOLCANO_UUIDS.prjstat2, uint16(0x0040));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
+  await openManual(dom);
+  dom.elements.get("start-modal").hidden = true;
+  clickAction(dom, "manual-heater-on");
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("service mode"), "service-mode Manual guard");
+  assert.equal(dom.elements.get("start-modal").hidden, true);
+  await idleTimer.callback();
+  assert.deepEqual(fake.writes, []);
 });

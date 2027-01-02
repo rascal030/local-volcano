@@ -1,16 +1,16 @@
-import { CalibrationSession } from "./calibration.js?v=0.2.1";
-import { CalibrationRepository } from "./calibration-store.js?v=0.2.1";
-import { BleDiagnostics } from "./ble-diagnostics.js?v=0.2.1";
-import { canPollIdleStatus, createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "./connection-health.js?v=0.2.1";
-import { VolcanoControl } from "./control.js?v=0.2.1";
-import { PresetRunner } from "./execution.js?v=0.2.1";
-import { GitPresetSource, calculatePresetSchedule } from "./presets.js?v=0.2.1";
-import { APP_VERSION } from "./version.js?v=0.2.1";
-import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js?v=0.2.1";
-import { SettingsRepository } from "./settings-store.js?v=0.2.1";
-import { DeviceRepository } from "./device-store.js?v=0.2.1";
-import { VolcanoReadonlyClient } from "./volcano-ble.js?v=0.2.1";
-import { assertNoFault } from "./temperature.js?v=0.2.1";
+import { CalibrationSession } from "./calibration.js?v=0.2.2";
+import { CalibrationRepository } from "./calibration-store.js?v=0.2.2";
+import { BleDiagnostics } from "./ble-diagnostics.js?v=0.2.2";
+import { canPollIdleStatus, createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "./connection-health.js?v=0.2.2";
+import { VolcanoControl } from "./control.js?v=0.2.2";
+import { PresetRunner } from "./execution.js?v=0.2.2";
+import { GitPresetSource, calculatePresetSchedule } from "./presets.js?v=0.2.2";
+import { APP_VERSION } from "./version.js?v=0.2.2";
+import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js?v=0.2.2";
+import { SettingsRepository } from "./settings-store.js?v=0.2.2";
+import { DeviceRepository } from "./device-store.js?v=0.2.2";
+import { VolcanoReadonlyClient } from "./volcano-ble.js?v=0.2.2";
+import { assertNoFault } from "./temperature.js?v=0.2.2";
 
 const byId = id => document.getElementById(id);
 const IDLE_STATUS_POLL_MS = 2000;
@@ -52,7 +52,7 @@ const state = {
   confirmClearDiagnostics: false,
   diagnosticsError: null,
   identity: {},
-  live: { currentTemperature: null, targetTemperature: null, status: null },
+  live: { currentTemperature: null, targetTemperature: null, status: null, notificationStatus: null },
   message: "Loading local workspace…",
   error: null,
   toastTimer: null
@@ -120,8 +120,42 @@ function activeActuators(status) {
   return Boolean(status?.prjstat1 && (status.prjstat1.heaterRequested || status.prjstat1.pumpRequested || status.prjstat1.pumpEnabled));
 }
 
+function latestStatus() {
+  return state.live.notificationStatus ?? state.live.status;
+}
+
+function publishCompleteStatus(status) {
+  if (!status?.complete) return;
+  state.live.status = status;
+  state.live.currentTemperature = status.currentTemperature;
+  state.live.targetTemperature = status.targetTemperature;
+  const notificationAt = state.live.notificationStatus?.notificationAt;
+  if (notificationAt !== undefined && (status.capturedAt === undefined || status.capturedAt > notificationAt)) {
+    state.live.notificationStatus = null;
+  }
+}
+
+function hasStatusFault(status) {
+  return Boolean(status?.prjstat1?.heaterFault || status?.prjstat1?.commonFault || status?.prjstat1?.pumpFault || status?.prjstat2?.fault);
+}
+
+function statusBlocksStart(status) {
+  return hasStatusFault(status) || Boolean(status?.prjstat2?.serviceMode);
+}
+
 function hasFreshCompleteStatus() {
   return isHealthyForStart(state.connectionHealth) && state.live.status?.complete === true;
+}
+
+function manualStatusLabel() {
+  if (!hasFreshCompleteStatus()) return "Stale or incomplete";
+  return state.live.notificationStatus ? "Polled + notifications" : "Complete status";
+}
+
+function deviceStatusSource() {
+  if (state.connectionHealth.status !== "healthy") return "Last-known values; connection is not healthy";
+  if (!state.live.status?.complete) return state.live.notificationStatus ? "Notification only; complete poll required" : "No complete status received";
+  return state.live.notificationStatus ? "Complete poll with newer notifications" : "Complete polled status";
 }
 
 function sequenceWorkflowActive() {
@@ -197,7 +231,8 @@ function presetStartReady({ ignorePendingReview = false } = {}) {
     !state.pendingManualCommand &&
     !state.manualCommandRunning &&
     (ignorePendingReview || !state.pendingStart) &&
-    !activeActuators(state.live.status)
+    !activeActuators(latestStatus()) &&
+    !statusBlocksStart(latestStatus())
   );
 }
 
@@ -212,7 +247,8 @@ function calibrationStartReady() {
     !state.pendingManualCommand &&
     !state.pendingCalibration &&
     !state.manualCommandRunning &&
-    !activeActuators(state.live.status)
+    !activeActuators(latestStatus()) &&
+    !statusBlocksStart(latestStatus())
   );
 }
 
@@ -262,7 +298,7 @@ function renderHeader() {
   const globalStop = byId("global-stop-button");
   const stopping = state.runner?.state === "stopping" || state.calibrationSession?.state === "stopping";
   const activeStop = state.runner?.active || state.calibrationSession?.active;
-  const deviceActive = activeActuators(state.live.status) || activeActuators(state.lastConfirmedSession?.live?.status);
+  const deviceActive = activeActuators(latestStatus()) || activeActuators(state.lastConfirmedSession?.live?.notificationStatus ?? state.lastConfirmedSession?.live?.status);
   const needsStop = activeStop || stopping || state.manualCommandRunning || deviceActive || health.status === "uncertain" || Boolean(state.lastConfirmedSession) || state.runner?.state === "unknown" || state.calibrationSession?.state === "unknown";
   globalStop.hidden = !needsStop;
   globalStop.disabled = stopping || state.connecting;
@@ -351,7 +387,7 @@ function renderRunView() {
         <label class="field">Balloon calibration<select class="select" id="run-profile">${optionItems(state.calibrationState.profiles, state.calibrationState.activeProfileId, "id", "name")}</select></label>
       </div>
       ${renderTimingSettings(schedule)}
-      ${activeActuators(state.live.status) && !sequenceWorkflowActive() ? `<p class="callout callout-warning">A manually controlled heater or pump is active. Stop it and confirm both are off before starting a preset.</p>` : ""}
+      ${activeActuators(latestStatus()) && !sequenceWorkflowActive() ? `<p class="callout callout-warning">A manually controlled heater or pump is active. Stop it and confirm both are off before starting a preset.</p>` : ""}
       ${!profile ? `<p class="callout callout-warning">Calibrate a balloon before running a preset. <button class="button button-secondary button-compact" data-action="navigate" data-view="calibrate" type="button">Open Calibrate</button></p>` : ""}
       ${schedule ? renderSchedule(schedule) : `<div class="empty-state">${state.catalog.length ? "Loading schedule…" : "No presets available."}</div>`}
       ${snapshot?.active || ["stopping", "unknown"].includes(snapshot?.state) ? renderRunProgress(snapshot) : `<div class="button-row"><button class="button button-start" data-action="request-start" type="button" ${canStart ? "" : "disabled"}>Review &amp; start</button></div>`}
@@ -421,14 +457,16 @@ function renderCalibrateView() {
         <label class="field">Reference temperature (°C)<input class="input" name="referenceTemperature" type="number" min="40" max="230" step="1" required value="${escapeHtml(draft?.referenceTemperatureC ?? 180)}"></label>
         <div class="field-full"><button class="button button-primary" type="submit" ${calibrationStartReady() ? "" : "disabled"}>Heat for calibration</button></div>
       </form>
-      ${activeActuators(state.live.status) && !sequenceWorkflowActive() ? `<p class="callout callout-warning">Stop the manually controlled heater and pump before calibrating.</p>` : ""}
+      ${activeActuators(latestStatus()) && !sequenceWorkflowActive() ? `<p class="callout callout-warning">Stop the manually controlled heater and pump before calibrating.</p>` : ""}
       <p class="callout">${escapeHtml(guidance)}</p>
     </section>` : ""}`;
 }
 
 function renderManualView() {
-  const status = state.live.status;
+  const status = latestStatus();
   const ready = manualReady();
+  const fresh = hasFreshCompleteStatus();
+  const statusLabel = manualStatusLabel();
   const targetValue = state.manualTargetC ?? state.live.targetTemperature ?? 180;
   const unavailableReason = !state.connected
     ? "Connect with a fresh, healthy status to enable Manual controls."
@@ -446,7 +484,7 @@ function renderManualView() {
       <div class="metric"><span class="metric-label">Target temperature</span><span class="metric-value" data-live="target-temperature">${formatTemperature(state.live.targetTemperature)}</span></div>
     </div>
     <section class="card">
-      <div class="card-header"><h2>Actuator status</h2><span class="badge ${status?.complete ? "badge-neutral" : "badge-warning"}">${status?.complete ? "Complete status" : "Stale or incomplete"}</span></div>
+      <div class="card-header"><h2>Actuator status</h2><span class="badge ${fresh ? "badge-neutral" : "badge-warning"}" id="manual-status-source">${statusLabel}</span></div>
       <dl class="device-list">
         <dt>Heater requested</dt><dd id="heater-requested" data-live="heater-requested">${status?.prjstat1 ? (status.prjstat1.heaterRequested ? "Yes" : "No") : "—"}</dd>
         <dt>Pump requested</dt><dd id="manual-pump-requested" data-live="pump-requested">${status?.prjstat1 ? (status.prjstat1.pumpRequested ? "Yes" : "No") : "—"}</dd>
@@ -521,16 +559,12 @@ function renderSavedDevice() {
 }
 
 function renderDeviceView() {
-  const status = state.live.status;
-  const fault = Boolean(status?.prjstat1 && (status.prjstat1.heaterFault || status.prjstat1.commonFault || status.prjstat1.pumpFault || status.prjstat2?.fault));
-  const statusSource = state.connectionHealth.status !== "healthy"
-    ? "Last-known values; connection is not healthy"
-    : status?.complete
-      ? "Complete polled status"
-      : status ? "Notification or last-known values; not a complete fresh status" : "No status received";
+  const status = latestStatus();
+  const fault = hasStatusFault(status);
+  const statusSource = deviceStatusSource();
   return `<div class="section-heading"><div><span class="eyebrow">Direct connection</span><h2>Device &amp; privacy</h2><p>Identity and status are read locally over Bluetooth Low Energy.</p></div><span class="badge ${fault ? "badge-warning" : "badge-neutral"}">${fault ? "Fault indicated" : "No fault indicated"}</span></div>
     <section class="card"><div class="card-header"><h2>Volcano Hybrid</h2><button class="button button-secondary button-compact" data-action="toggle-connection" type="button">${state.connected ? "Disconnect" : "Connect"}</button></div>
-      <p class="muted">Status source: ${escapeHtml(statusSource)}</p>
+      <p class="muted" id="device-status-source">Status source: ${escapeHtml(statusSource)}</p>
       <dl class="device-list">
         <dt>App version</dt><dd>v${APP_VERSION}</dd>
         <dt>Model</dt><dd>${escapeHtml(state.identity.model ?? "—")}</dd>
@@ -573,13 +607,23 @@ function updateLiveRegions() {
   const target = state.live.targetTemperature ?? runner?.targetTemperature ?? calibration?.targetTemperature;
   document.querySelectorAll("[data-live='current-temperature']").forEach(element => { element.textContent = formatTemperature(current); });
   document.querySelectorAll("[data-live='target-temperature']").forEach(element => { element.textContent = formatTemperature(target); });
-  document.querySelectorAll("[data-live]").forEach(element => element.classList.toggle("stale", state.connectionHealth.status !== "healthy" || state.live.status?.complete === false));
+  document.querySelectorAll("[data-live]").forEach(element => element.classList.toggle("stale", !hasFreshCompleteStatus()));
+  const status = latestStatus();
+  const manualStatus = byId("manual-status-source");
+  if (manualStatus) {
+    const fresh = hasFreshCompleteStatus();
+    manualStatus.textContent = manualStatusLabel();
+    manualStatus.classList.toggle("badge-neutral", fresh);
+    manualStatus.classList.toggle("badge-warning", !fresh);
+  }
+  const deviceStatus = byId("device-status-source");
+  if (deviceStatus) deviceStatus.textContent = `Status source: ${deviceStatusSource()}`;
   const heater = byId("heater-requested");
-  if (heater && state.live.status?.prjstat1) heater.textContent = state.live.status.prjstat1.heaterRequested ? "Yes" : "No";
+  if (heater && status?.prjstat1) heater.textContent = status.prjstat1.heaterRequested ? "Yes" : "No";
   const pump = byId("pump-enabled");
-  if (pump && state.live.status?.prjstat1) pump.textContent = state.live.status.prjstat1.pumpEnabled ? "Yes" : "No";
+  if (pump && status?.prjstat1) pump.textContent = status.prjstat1.pumpEnabled ? "Yes" : "No";
   const pumpRequested = byId("manual-pump-requested");
-  if (pumpRequested && state.live.status?.prjstat1) pumpRequested.textContent = state.live.status.prjstat1.pumpRequested ? "Yes" : "No";
+  if (pumpRequested && status?.prjstat1) pumpRequested.textContent = status.prjstat1.pumpRequested ? "Yes" : "No";
   const runMessage = byId("run-state-message");
   if (runMessage && runner) runMessage.textContent = runner.message;
   const progressText = byId("run-progress-text");
@@ -598,7 +642,7 @@ function handleRunnerUpdate(snapshot, attemptId) {
   state.runnerSnapshot = snapshot;
   state.live.currentTemperature = snapshot.currentTemperature;
   state.live.targetTemperature = snapshot.targetTemperature;
-  state.live.status = snapshot.status;
+  if (snapshot.status?.complete) publishCompleteStatus(snapshot.status);
   if (!previous || previous.state !== snapshot.state || previous.stepIndex !== snapshot.stepIndex) {
     render();
   } else {
@@ -612,7 +656,7 @@ function handleCalibrationUpdate(snapshot, attemptId) {
   state.calibrationSnapshot = snapshot;
   state.live.currentTemperature = snapshot.currentTemperature;
   state.live.targetTemperature = snapshot.targetTemperature;
-  state.live.status = snapshot.status;
+  if (snapshot.status?.complete) publishCompleteStatus(snapshot.status);
   if (!previous || previous.state !== snapshot.state) {
     render();
   } else {
@@ -702,7 +746,7 @@ function detachConnection({ preserveLastConfirmed = false } = {}) {
   state.connecting = false;
   state.identity = {};
   if (!preserveLastConfirmed) {
-    state.live = { currentTemperature: null, targetTemperature: null, status: null };
+    state.live = { currentTemperature: null, targetTemperature: null, status: null, notificationStatus: null };
     state.lastConfirmedSession = null;
   }
 }
@@ -730,9 +774,7 @@ async function stopActiveSessions() {
   }
   if (state.control && !runnerStopAttempted && !calibrationStopAttempted) {
     const status = await state.control.stop();
-    state.live.status = status;
-    state.live.currentTemperature = status.currentTemperature;
-    state.live.targetTemperature = status.targetTemperature;
+    publishCompleteStatus(status);
     if (state.activeAttemptId !== null) {
       dispatchHealth({ type: "fresh-status", attemptId: state.activeAttemptId, timestamp: Date.now() });
     }
@@ -792,16 +834,21 @@ async function connect({ device: providedDevice = null, automatic = false } = {}
       },
       onStatus: status => {
         if (attemptId !== state.activeAttemptId) return;
-        const previous = state.live.status;
-        state.live.status = {
-          ...previous,
+        const previous = latestStatus();
+        const previousActive = activeActuators(previous);
+        const previousStartBlocked = statusBlocksStart(previous);
+        state.live.notificationStatus = {
           prjstat1: status.prjstat1 ?? previous?.prjstat1 ?? null,
           prjstat2: status.prjstat2 ?? previous?.prjstat2 ?? null,
-          complete: false,
           notificationAt: Date.now()
         };
         handleTransportActivity(attemptId);
-        render();
+        const current = latestStatus();
+        if (previousActive !== activeActuators(current) || previousStartBlocked !== statusBlocksStart(current) || state.view === "device") {
+          render();
+        } else {
+          updateLiveRegions();
+        }
       },
       onHealthEvent: event => handleHealthEvent(event, attemptId),
       onTransportActivity: () => handleTransportActivity(attemptId),
@@ -821,9 +868,7 @@ async function connect({ device: providedDevice = null, automatic = false } = {}
     state.runnerSnapshot = state.runner.snapshot();
     const status = await state.control.readStatus();
     if (attemptId !== state.activeAttemptId) return false;
-    state.live.status = status;
-    state.live.currentTemperature = status.currentTemperature;
-    state.live.targetTemperature = status.targetTemperature;
+    publishCompleteStatus(status);
     state.connected = true;
     dispatchHealth({ type: "connect-success", attemptId, timestamp: Date.now() });
     state.diagnostics.record({ generation: attemptId, stage: "connect", operation: "system", outcome: "success" });
@@ -943,7 +988,7 @@ async function disconnect() {
 }
 
 async function startCalibration(draft) {
-  if (activeActuators(state.live.status) && !sequenceWorkflowActive()) {
+  if (activeActuators(latestStatus()) && !sequenceWorkflowActive()) {
     throw new Error("Stop the manually controlled heater and pump before calibrating.");
   }
   if (!calibrationStartReady()) {
@@ -1031,7 +1076,7 @@ function assertManualCommandReady(command, options = {}) {
     throw new Error("Manual controls require a fresh, healthy status and no active or reviewed workflow. Stop the active workflow or refresh status.");
   }
   if (command.type === "target" || command.enabled === true) {
-    assertNoFault(state.live.status);
+    assertNoFault(latestStatus());
   }
 }
 
@@ -1076,9 +1121,7 @@ async function runManualCommand(command) {
         : await state.control.setPump(command.enabled);
     if (attemptId !== state.activeAttemptId) return;
     if (!status.complete) throw new Error("Manual command returned an incomplete status. Verify the Volcano physically.");
-    state.live.status = status;
-    state.live.currentTemperature = status.currentTemperature;
-    state.live.targetTemperature = status.targetTemperature;
+    publishCompleteStatus(status);
     if (command.type === "target") state.manualTargetC = command.value;
     dispatchHealth({ type: "fresh-status", attemptId, timestamp: Date.now() });
     state.message = command.type === "target"
@@ -1147,17 +1190,16 @@ async function pollIdleStatus() {
     manualCommandRunning: state.manualCommandRunning
   })) return;
   const previousComplete = state.live.status?.complete === true;
-  const previousActive = activeActuators(state.live.status);
+  const previousActive = activeActuators(latestStatus());
+  const previousStartBlocked = statusBlocksStart(latestStatus());
   const previousHealth = state.connectionHealth.status;
   state.idlePollAttemptId = attemptId;
   try {
     const status = await state.control.readStatus();
     if (attemptId !== state.activeAttemptId || !status.complete) return;
-    state.live.status = status;
-    state.live.currentTemperature = status.currentTemperature;
-    state.live.targetTemperature = status.targetTemperature;
+    publishCompleteStatus(status);
     dispatchHealth({ type: "fresh-status", attemptId, timestamp: Date.now() });
-    if (!previousComplete || previousActive !== activeActuators(status) || previousHealth !== state.connectionHealth.status) {
+    if (!previousComplete || previousActive !== activeActuators(latestStatus()) || previousStartBlocked !== statusBlocksStart(latestStatus()) || previousHealth !== state.connectionHealth.status || state.view === "device") {
       render();
     } else {
       updateLiveRegions();
@@ -1175,9 +1217,7 @@ async function refreshStatus() {
   }
   const status = await state.control.readStatus({ recovery: true });
   if (attemptId !== state.activeAttemptId || !status.complete) return;
-  state.live.status = status;
-  state.live.currentTemperature = status.currentTemperature;
-  state.live.targetTemperature = status.targetTemperature;
+  publishCompleteStatus(status);
   dispatchHealth({ type: "fresh-status", attemptId, timestamp: Date.now() });
   state.error = null;
   state.message = state.connectionHealth.tainted
@@ -1385,7 +1425,7 @@ document.addEventListener("visibilitychange", () => {
   }
   state.runner?.handleVisibility(hidden).catch(handleError);
   state.calibrationSession?.handleVisibility(hidden).catch(handleError);
-  if (hidden && !runnerOwnsActuators && !calibrationOwnsActuators && (activeActuators(state.live.status) || state.manualCommandRunning)) {
+  if (hidden && !runnerOwnsActuators && !calibrationOwnsActuators && (activeActuators(latestStatus()) || state.manualCommandRunning)) {
     stopActiveSessions().then(() => render()).catch(handleError);
   }
   if (!hidden && state.connected && state.control && !state.connecting && !sequenceWorkflowActive() && !state.manualCommandRunning) {
