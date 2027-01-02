@@ -7,6 +7,7 @@ export const LOCAL_KEYS = Object.freeze({
   legacyWorkspace: "current",
   calibrationState: "calibrationState",
   settings: "settings",
+  deviceMetadata: "deviceMetadata",
   localPresets: "localPresets",
   bleDiagnostics: "bleDiagnostics"
 });

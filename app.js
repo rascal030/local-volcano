@@ -8,6 +8,7 @@ import { GitPresetSource, calculatePresetSchedule } from "./presets.js";
 import { APP_VERSION } from "./version.js";
 import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js";
 import { SettingsRepository } from "./settings-store.js";
+import { DeviceRepository } from "./device-store.js";
 import { VolcanoReadonlyClient } from "./volcano-ble.js";
 
 const byId = id => document.getElementById(id);
@@ -18,6 +19,12 @@ const state = {
   repository: new CalibrationRepository(),
   settingsRepository: new SettingsRepository(),
   settings: { ...DEFAULT_SETTINGS },
+  deviceRepository: new DeviceRepository(),
+  savedDevice: null,
+  metadataError: null,
+  autoConnectStatus: "idle",
+  autoConnectAttempted: false,
+  confirmForgetDevice: false,
   calibrationState: { profiles: [], activeProfileId: null },
   client: null,
   control: null,
@@ -48,6 +55,8 @@ const state = {
 state.diagnostics = new BleDiagnostics({
   redactions: () => [
     state.identity.serialNumber,
+    state.savedDevice?.serialNumber,
+    state.savedDevice?.name,
     ...state.calibrationState.profiles.map(profile => profile.name)
   ].filter(Boolean)
 });
@@ -200,7 +209,7 @@ function renderHeader() {
   const banner = byId("global-message");
   banner.textContent = state.error ?? state.message;
   banner.classList.toggle("error", Boolean(state.error));
-  banner.classList.toggle("warning", !state.error && health.status === "uncertain");
+  banner.classList.toggle("warning", !state.error && (health.status === "uncertain" || Boolean(state.metadataError)));
   banner.classList.toggle("success", !state.error && state.message.includes("saved"));
 }
 
@@ -368,6 +377,39 @@ function renderDiagnostics() {
   </section>`;
 }
 
+function autoConnectLabel() {
+  return {
+    idle: state.savedDevice ? "Ready on next landing when supported" : "Not attempted",
+    checking: "Looking for saved Volcano…",
+    connecting: "Reconnecting…",
+    connected: "Last attempt: automatic success",
+    unsupported: "Unsupported; use manual Connect",
+    unavailable: "Unavailable; use manual Connect",
+    failed: "Failed; use manual Connect"
+  }[state.autoConnectStatus] ?? "Unknown";
+}
+
+function renderSavedDevice() {
+  const device = state.savedDevice;
+  if (!device && state.autoConnectStatus === "idle" && !state.metadataError) return "";
+  return `<section class="card" id="saved-device-card">
+    <div class="card-header"><h2>Last Volcano &amp; auto-reconnect</h2><span class="badge badge-neutral">Local only</span></div>
+    <p class="muted">${escapeHtml(autoConnectLabel())}</p>
+    ${state.metadataError ? `<p class="callout callout-warning">${escapeHtml(state.metadataError)}</p>` : ""}
+    ${device ? `<dl class="device-list">
+      <dt>Device name</dt><dd>${escapeHtml(device.name ?? "—")}</dd>
+      <dt>Device ID</dt><dd>${escapeHtml(device.deviceId)}</dd>
+      <dt>Model</dt><dd>${escapeHtml(device.model ?? "—")}</dd>
+      <dt>Serial</dt><dd>${escapeHtml(device.serialNumber ?? "—")}</dd>
+      <dt>Firmware</dt><dd>${escapeHtml(device.firmware ?? "—")}</dd>
+      <dt>BLE firmware</dt><dd>${escapeHtml(device.bleFirmware ?? "—")}</dd>
+      <dt>Last connected</dt><dd>${escapeHtml(formatDate(device.lastConnectedAt))}</dd>
+    </dl>
+    <div class="button-row"><button class="button button-secondary" data-action="forget-device" type="button">Forget saved metadata</button></div>
+    ${state.confirmForgetDevice ? `<p class="callout callout-warning">Clear saved device metadata and disable automatic reconnect? This does not disconnect the current device or clear presets, calibration, compensation, or diagnostics.<div class="button-row"><button class="button button-danger" data-action="confirm-forget-device" type="button">Confirm Forget</button><button class="button button-secondary" data-action="cancel-forget-device" type="button">Cancel</button></div></p>` : ""}` : `<p class="muted">No saved Volcano metadata.</p>`}
+  </section>`;
+}
+
 function renderDeviceView() {
   const status = state.live.status;
   const fault = Boolean(status?.prjstat1 && (status.prjstat1.heaterFault || status.prjstat1.commonFault || status.prjstat1.pumpFault || status.prjstat2?.fault));
@@ -393,6 +435,7 @@ function renderDeviceView() {
         <dt>PRJSTAT2</dt><dd>${hexStatus(status?.prjstat2)}</dd>
       </dl>
     </section>
+    ${renderSavedDevice()}
     ${renderConnectionHealth()}
     ${renderDiagnostics()}
     <section class="card"><h2>Privacy boundary</h2><p class="muted">The app downloads static code and bootstrap presets only. Calibration, selected profiles, serial number, device status, and diagnostics are not sent to GitHub or any analytics service. IndexedDB is specific to this browser and website origin.</p><p class="callout callout-warning">Actuator commands are sent only after you explicitly start calibration, a preset, or Stop. Firmware updates and PRJSTAT writes are not implemented.</p></section>`;
@@ -492,6 +535,31 @@ function refreshCalibrationState() {
   state.calibrationState = state.repository.snapshot();
 }
 
+async function persistConnectionDefaults(client) {
+  const device = client.device;
+  const [deviceSave, presetSave] = await Promise.allSettled([
+    state.deviceRepository.save({
+      schemaVersion: 1,
+      deviceId: device?.id ?? "",
+      name: device?.name ?? null,
+      model: state.identity.model ?? null,
+      serialNumber: state.identity.serialNumber ?? null,
+      firmware: state.identity.firmware ?? null,
+      bleFirmware: state.identity.bleFirmware ?? null,
+      lastConnectedAt: new Date().toISOString()
+    }),
+    state.selectedPresetId
+      ? state.settingsRepository.setLastPreset(state.selectedPresetId)
+      : Promise.resolve(state.settings)
+  ]);
+  if (deviceSave.status === "fulfilled") state.savedDevice = deviceSave.value;
+  if (presetSave.status === "fulfilled") state.settings = presetSave.value;
+  const failures = [deviceSave, presetSave].filter(result => result.status === "rejected");
+  state.metadataError = failures.length > 0
+    ? "Connected, but the newest local defaults could not be saved. An older saved device may be used for automatic reconnect."
+    : null;
+}
+
 function detachConnection({ preserveLastConfirmed = false } = {}) {
   if (preserveLastConfirmed) {
     state.lastConfirmedSession = {
@@ -565,18 +633,20 @@ async function stopActiveSessions() {
   }
 }
 
-async function connect() {
-  if (state.connecting || state.connected) return;
+async function connect({ device: providedDevice = null, automatic = false } = {}) {
+  if (state.connecting || state.connected) return false;
   const attemptId = ++state.connectionAttemptCounter;
   state.activeAttemptId = attemptId;
   state.connecting = true;
+  if (automatic) state.autoConnectStatus = "connecting";
+  else if (["connecting", "connected"].includes(state.autoConnectStatus)) state.autoConnectStatus = "idle";
   state.error = null;
-  state.message = "Opening the Bluetooth device chooser…";
+  state.message = automatic ? "Reconnecting to the saved Volcano…" : "Opening the Bluetooth device chooser…";
   state.diagnosticReport = null;
   dispatchHealth({ type: "connect-start", attemptId });
   state.diagnostics.record({
     generation: attemptId,
-    stage: "connect.request",
+    stage: automatic ? "connect.request.auto" : "connect.request",
     operation: "system",
     outcome: "started",
     visibility: document.hidden ? "hidden" : "visible"
@@ -622,10 +692,10 @@ async function connect() {
       onDisconnect: () => handleUnexpectedDisconnect(attemptId)
     });
     state.client = client;
-    await client.connect();
+    await client.connect({ device: providedDevice });
     if (attemptId !== state.activeAttemptId) {
       await client.disconnect();
-      return;
+      return false;
     }
     state.control = new VolcanoControl(client.getControlServices());
     state.runner = new PresetRunner({
@@ -634,7 +704,7 @@ async function connect() {
     });
     state.runnerSnapshot = state.runner.snapshot();
     const status = await state.control.readStatus();
-    if (attemptId !== state.activeAttemptId) return;
+    if (attemptId !== state.activeAttemptId) return false;
     state.live.status = status;
     state.live.currentTemperature = status.currentTemperature;
     state.live.targetTemperature = status.targetTemperature;
@@ -642,7 +712,12 @@ async function connect() {
     dispatchHealth({ type: "connect-success", attemptId, timestamp: Date.now() });
     state.diagnostics.record({ generation: attemptId, stage: "connect", operation: "system", outcome: "success" });
     state.lastConfirmedSession = null;
-    state.message = "Connected. Calibrate a balloon or review a preset.";
+    await persistConnectionDefaults(client);
+    if (automatic) state.autoConnectStatus = "connected";
+    state.message = state.metadataError ?? (automatic
+      ? "Saved Volcano reconnected. No actuator commands were sent."
+      : "Connected. Calibrate a balloon or review a preset.");
+    return true;
   } catch (error) {
     state.diagnostics.record({
       generation: attemptId,
@@ -658,8 +733,10 @@ async function connect() {
       detachConnection({ preserveLastConfirmed: false });
       dispatchHealth({ type: eventType, attemptId, error: error.message });
       state.error = error.message;
+      if (automatic) state.autoConnectStatus = "failed";
     }
     if (client) await client.disconnect().catch(() => {});
+    return false;
   } finally {
     if (attemptId === state.connectionAttemptCounter) {
       state.connecting = false;
@@ -667,6 +744,65 @@ async function connect() {
     }
     await flushDiagnostics();
   }
+}
+
+async function attemptAutoConnect() {
+  if (state.autoConnectAttempted) return;
+  state.autoConnectAttempted = true;
+  const saved = state.savedDevice;
+  if (!saved || document.hidden) return;
+  if (typeof navigator.bluetooth?.getDevices !== "function") {
+    state.autoConnectStatus = "unsupported";
+    state.message = "Automatic reconnect is not supported by this browser. Tap Connect to choose the Volcano manually.";
+    render();
+    return;
+  }
+
+  state.autoConnectStatus = "checking";
+  state.message = "Looking for the saved Volcano…";
+  render();
+  try {
+    const devices = await navigator.bluetooth.getDevices();
+    const device = devices.find(candidate => candidate.id === saved.deviceId);
+    if (!device) {
+      state.autoConnectStatus = "unavailable";
+      state.message = "The saved Volcano is not available for automatic reconnect. Tap Connect to choose it manually.";
+      state.diagnostics.record({ stage: "auto-connect", operation: "system", outcome: "unavailable" });
+      render();
+      await flushDiagnostics();
+      return;
+    }
+    const connected = await connect({ device, automatic: true });
+    if (!connected && state.autoConnectStatus === "connecting") {
+      state.autoConnectStatus = "unavailable";
+    }
+  } catch (error) {
+    state.autoConnectStatus = "unavailable";
+    state.error = null;
+    state.message = "Automatic reconnect is unavailable. Tap Connect to choose the Volcano manually.";
+    state.diagnostics.record({
+      stage: "auto-connect",
+      operation: "system",
+      outcome: "unavailable",
+      errorName: error?.name ?? "Error",
+      errorMessage: error?.message ?? String(error),
+      errorCode: error?.code ?? null
+    });
+    render();
+    await flushDiagnostics();
+  }
+}
+
+async function forgetSavedDevice() {
+  await state.deviceRepository.clear();
+  state.savedDevice = null;
+  state.autoConnectStatus = "idle";
+  state.autoConnectAttempted = true;
+  state.confirmForgetDevice = false;
+  state.metadataError = null;
+  state.error = null;
+  state.message = "Saved Volcano metadata cleared. Automatic reconnect is disabled; this did not disconnect the current device.";
+  render();
 }
 
 async function disconnect() {
@@ -850,6 +986,7 @@ async function handleAction(button) {
     await (state.connected ? disconnect() : connect());
   } else if (action === "use-preset") {
     state.selectedPresetId = button.dataset.id;
+    state.settings = await state.settingsRepository.setLastPreset(state.selectedPresetId);
     state.view = "run";
     render();
   } else if (action === "request-start") {
@@ -878,6 +1015,14 @@ async function handleAction(button) {
     await clearDiagnostics();
   } else if (action === "cancel-clear-diagnostics") {
     state.confirmClearDiagnostics = false;
+    render();
+  } else if (action === "forget-device") {
+    state.confirmForgetDevice = true;
+    render();
+  } else if (action === "confirm-forget-device") {
+    await forgetSavedDevice();
+  } else if (action === "cancel-forget-device") {
+    state.confirmForgetDevice = false;
     render();
   } else if (action === "select-profile") {
     await state.repository.setActiveProfile(button.dataset.id);
@@ -915,7 +1060,10 @@ document.addEventListener("click", event => {
 document.addEventListener("change", event => {
   if (event.target.id === "run-preset") {
     state.selectedPresetId = event.target.value;
-    render();
+    state.settingsRepository.setLastPreset(state.selectedPresetId).then(settings => {
+      state.settings = settings;
+      render();
+    }).catch(handleError);
   } else if (event.target.id === "run-profile") {
     state.repository.setActiveProfile(event.target.value).then(() => {
       refreshCalibrationState();
@@ -976,23 +1124,31 @@ setInterval(() => {
 
 async function initialize() {
   try {
-    const [catalog, , settings] = await Promise.all([
+    const [catalog, , settings, savedDevice] = await Promise.all([
       new GitPresetSource().list(),
       state.repository.load(),
       state.settingsRepository.load(),
+      state.deviceRepository.load().catch(error => {
+        state.metadataError = `Saved device metadata could not be loaded: ${error.message}`;
+        return null;
+      }),
       state.diagnostics.load().catch(error => {
         state.diagnosticsError = error instanceof Error ? error.message : String(error);
       })
     ]);
     state.catalog = catalog.presets;
-    state.selectedPresetId = state.catalog[0]?.id ?? null;
     state.settings = settings;
+    state.selectedPresetId = state.catalog.find(preset => preset.id === settings.lastPresetId)?.id ?? state.catalog[0]?.id ?? null;
+    state.savedDevice = savedDevice;
     refreshCalibrationState();
     state.message = "Local workspace ready. Connect your Volcano when ready.";
   } catch (error) {
     state.error = error.message;
+    render();
+    return;
   }
   render();
+  await attemptAutoConnect();
 }
 
 initialize();

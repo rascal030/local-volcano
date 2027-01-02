@@ -110,7 +110,7 @@ export class VolcanoReadonlyClient {
     }
   }
 
-  async connect() {
+  async connect({ device: providedDevice = null } = {}) {
     if (!navigator.bluetooth) {
       throw new Error("Web Bluetooth is unavailable. Open this page in Bluefy over HTTPS.");
     }
@@ -125,7 +125,7 @@ export class VolcanoReadonlyClient {
     this.status = { prjstat1: null, prjstat2: null };
 
     try {
-      const device = await navigator.bluetooth.requestDevice(createVolcanoDeviceRequestOptions(navigator));
+      const device = providedDevice ?? await navigator.bluetooth.requestDevice(createVolcanoDeviceRequestOptions(navigator));
       this.assertGeneration(generation);
       this.device = device;
       this.gattListener = () => this.handleGattDisconnect(generation);

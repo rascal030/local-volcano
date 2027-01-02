@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { VOLCANO_UUIDS } from "../volcano-ble.js";
+import { LOCAL_KEYS } from "../store.js";
 
 function element(id = "") {
   return {
@@ -41,7 +42,7 @@ function createDom() {
   };
 }
 
-function createIndexedDb(initial = {}) {
+function createIndexedDb(initial = {}, { failWrites = new Set() } = {}) {
   const values = new Map(Object.entries(initial));
   const database = {
     objectStoreNames: { contains: () => true },
@@ -61,6 +62,13 @@ function createIndexedDb(initial = {}) {
             return request;
           },
           put: (value, key) => {
+            if (failWrites.has(key)) {
+              queueMicrotask(() => {
+                transaction.error = new Error("storage failed");
+                transaction.onerror?.(transaction.error);
+              });
+              return;
+            }
             values.set(key, structuredClone(value));
             queueMicrotask(() => transaction.oncomplete?.());
           }
@@ -147,6 +155,8 @@ function createFakeDevice() {
     disconnect: () => { gatt.connected = false; }
   };
   const device = {
+    id: "device-1",
+    name: "S&B Volcano",
     gatt,
     addEventListener: (name, listener) => gattListeners.add(listener),
     removeEventListener: (name, listener) => gattListeners.delete(listener),
@@ -172,6 +182,64 @@ async function waitFor(predicate, message) {
     await new Promise(resolve => setTimeout(resolve, 5));
   }
   throw new Error(`Timed out waiting for ${message}`);
+}
+
+function savedStorage() {
+  return {
+    [LOCAL_KEYS.calibrationState]: {
+      profiles: [{
+        id: "profile-1",
+        name: "Test balloon",
+        nominalCapacityMl: 5000,
+        referenceTemperatureC: 180,
+        fullFillMs: 33000,
+        createdAt: "2027-01-01T12:00:00.000Z"
+      }],
+      activeProfileId: "profile-1"
+    },
+    [LOCAL_KEYS.settings]: { deflationCompensationMs: 500, lastPresetId: "program-2" },
+    [LOCAL_KEYS.deviceMetadata]: {
+      schemaVersion: 1,
+      deviceId: "device-1",
+      name: "S&B Volcano",
+      model: "Volcano Hybrid",
+      serialNumber: "SERIAL123",
+      firmware: "1.0",
+      bleFirmware: "2.0",
+      lastConnectedAt: "2027-01-01T00:00:00.000Z"
+    }
+  };
+}
+
+async function loadFreshApp(t, { dom, indexedDb, device, getDevices = null, requestDevice = null, onCopy = null, query, hidden = false }) {
+  const names = ["document", "indexedDB", "setInterval", "fetch", "navigator"];
+  const descriptors = new Map(names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  t.after(() => {
+    for (const [name, descriptor] of descriptors) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  globalThis.document = dom.document;
+  dom.document.hidden = hidden;
+  globalThis.indexedDB = indexedDb;
+  globalThis.setInterval = () => 0;
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      userAgent: "Desktop",
+      platform: "MacIntel",
+      maxTouchPoints: 0,
+      bluetooth: {
+        requestDevice: requestDevice ?? (async () => device),
+        ...(getDevices ? { getDevices } : {})
+      },
+      clipboard: { writeText: onCopy ?? (async () => {}) }
+    }
+  });
+  const catalog = JSON.parse(await readFile(new URL("../presets.json", import.meta.url), "utf8"));
+  globalThis.fetch = async () => ({ ok: true, json: async () => catalog });
+  await import(`../app.js?scenario=${query}`);
 }
 
 test("app preserves stale context, recovers stop, and executes the reviewed timing", async t => {
@@ -277,12 +345,13 @@ test("app preserves stale context, recovers stop, and executes the reviewed timi
   assert.match(dom.elements.get("main-content").innerHTML, /name="deflationCompensationSeconds"[^>]*disabled/);
 
   const writesBeforeLockedSave = fake.writes.length;
+  const settingsBeforeLockedSave = structuredClone(indexedDb.values.get("settings"));
   dom.handlers.submit({
     target: { id: "timing-settings-form", values: { deflationCompensationSeconds: "0.2" } },
     preventDefault: () => {}
   });
   await waitFor(() => dom.elements.get("global-message").textContent.includes("Timing edits are locked"), "locked timing save");
-  assert.equal(indexedDb.values.has("settings"), false);
+  assert.deepEqual(indexedDb.values.get("settings"), settingsBeforeLockedSave);
   assert.equal(fake.writes.length, writesBeforeLockedSave);
 
   dom.handlers.change({ target: { id: "run-preset", value: "program-1" } });
@@ -299,4 +368,246 @@ test("app preserves stale context, recovers stop, and executes the reviewed timi
   await waitFor(() => (fake.state.prjstat1 & 0x3001) === 0, "reviewed run stop");
   assert.deepEqual(fake.writes.slice(-2), [VOLCANO_UUIDS.pumpOff, VOLCANO_UUIDS.heaterOff]);
   assert.equal(fake.getMaxActive(), 1);
+  await waitFor(() => dom.elements.get("global-stop-button").hidden === true, "reviewed run stop completion");
+});
+
+test("landing reuses a granted device, restores defaults, and forgets only metadata", async t => {
+  const dom = createDom();
+  const fake = createFakeDevice();
+  const indexedDb = createIndexedDb(savedStorage());
+  let getDevicesCalls = 0;
+  let requestDeviceCalls = 0;
+  await loadFreshApp(t, {
+    dom,
+    indexedDb,
+    device: fake.device,
+    query: "auto-success",
+    getDevices: async () => {
+      getDevicesCalls += 1;
+      return [fake.device];
+    },
+    requestDevice: async () => {
+      requestDeviceCalls += 1;
+      throw new Error("Device chooser must not open");
+    }
+  });
+  await waitFor(() => dom.elements.get("connection-label").textContent === "Volcano connected" && dom.elements.get("global-message").textContent.includes("No actuator commands were sent"), "automatic connection");
+  assert.equal(getDevicesCalls, 1);
+  assert.equal(requestDeviceCalls, 0);
+  assert.deepEqual(fake.writes, []);
+  assert.match(dom.elements.get("global-message").textContent, /No actuator commands were sent/);
+  assert.match(dom.elements.get("main-content").innerHTML, /<option value="program-2" selected>/);
+  assert.match(dom.elements.get("main-content").innerHTML, /<option value="profile-1" selected>/);
+  assert.equal(indexedDb.values.get(LOCAL_KEYS.settings).lastPresetId, "program-2");
+  assert.equal(indexedDb.values.get(LOCAL_KEYS.calibrationState).activeProfileId, "profile-1");
+  assert.notEqual(indexedDb.values.get(LOCAL_KEYS.deviceMetadata).lastConnectedAt, "2027-01-01T00:00:00.000Z");
+
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "navigate", view: "device" } }) } });
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("saved-device-card"), "saved metadata view");
+  assert.match(dom.elements.get("main-content").innerHTML, /automatic success/);
+  const preserved = {
+    calibration: structuredClone(indexedDb.values.get(LOCAL_KEYS.calibrationState)),
+    settings: structuredClone(indexedDb.values.get(LOCAL_KEYS.settings)),
+    diagnostics: structuredClone(indexedDb.values.get(LOCAL_KEYS.bleDiagnostics))
+  };
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "forget-device" } }) } });
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "confirm-forget-device" } }) } });
+  await waitFor(() => indexedDb.values.get(LOCAL_KEYS.deviceMetadata) === null, "forget metadata");
+  assert.equal(dom.elements.get("connection-label").textContent, "Volcano connected");
+  assert.deepEqual(indexedDb.values.get(LOCAL_KEYS.calibrationState), preserved.calibration);
+  assert.deepEqual(indexedDb.values.get(LOCAL_KEYS.settings), preserved.settings);
+  assert.deepEqual(indexedDb.values.get(LOCAL_KEYS.bleDiagnostics), preserved.diagnostics);
+  assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /saved-device-card/);
+});
+
+test("landing falls back to manual connect when getDevices is unsupported", async t => {
+  const dom = createDom();
+  const fake = createFakeDevice();
+  const indexedDb = createIndexedDb(savedStorage());
+  let requestDeviceCalls = 0;
+  await loadFreshApp(t, {
+    dom,
+    indexedDb,
+    device: fake.device,
+    query: "auto-unsupported",
+    requestDevice: async () => {
+      requestDeviceCalls += 1;
+      return fake.device;
+    }
+  });
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("not supported"), "unsupported fallback");
+  assert.equal(requestDeviceCalls, 0);
+  assert.equal(dom.elements.get("connection-label").textContent, "Disconnected");
+  assert.deepEqual(fake.writes, []);
+
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "toggle-connection" } }) } });
+  await waitFor(() => dom.elements.get("connection-label").textContent === "Volcano connected" && dom.elements.get("global-message").textContent.includes("Connected. Calibrate"), "manual fallback connection");
+  assert.equal(requestDeviceCalls, 1);
+  assert.deepEqual(fake.writes, []);
+  assert.equal(indexedDb.values.get(LOCAL_KEYS.deviceMetadata).deviceId, "device-1");
+  assert.notEqual(indexedDb.values.get(LOCAL_KEYS.deviceMetadata).lastConnectedAt, "2027-01-01T00:00:00.000Z");
+});
+
+test("landing does not open the chooser when the saved device is missing", async t => {
+  const dom = createDom();
+  const fake = createFakeDevice();
+  const indexedDb = createIndexedDb(savedStorage());
+  let requestDeviceCalls = 0;
+  await loadFreshApp(t, {
+    dom,
+    indexedDb,
+    device: fake.device,
+    query: "auto-missing",
+    getDevices: async () => [],
+    requestDevice: async () => {
+      requestDeviceCalls += 1;
+      throw new Error("Device chooser must not open");
+    }
+  });
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("not available"), "missing-device fallback");
+  assert.equal(requestDeviceCalls, 0);
+  assert.equal(dom.elements.get("connection-label").textContent, "Disconnected");
+  assert.deepEqual(fake.writes, []);
+});
+
+test("denied automatic reconnect falls back manually and redacts saved serials", async t => {
+  const dom = createDom();
+  const fake = createFakeDevice();
+  const indexedDb = createIndexedDb(savedStorage());
+  let requestDeviceCalls = 0;
+  let copiedReport = null;
+  await loadFreshApp(t, {
+    dom,
+    indexedDb,
+    device: fake.device,
+    query: "auto-denied",
+    getDevices: async () => { throw new Error("SERIAL123"); },
+    requestDevice: async () => {
+      requestDeviceCalls += 1;
+      throw new Error("Device chooser must not open");
+    },
+    onCopy: async report => { copiedReport = report; }
+  });
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Automatic reconnect is unavailable"), "denied fallback");
+  assert.equal(requestDeviceCalls, 0);
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "navigate", view: "device" } }) } });
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "copy-diagnostics" } }) } });
+  await waitFor(() => copiedReport !== null, "diagnostic copy");
+  assert.match(copiedReport, /schemaVersion/);
+  assert.doesNotMatch(copiedReport, /SERIAL123/);
+  assert.deepEqual(fake.writes, []);
+});
+
+test("hidden landing does not trigger automatic discovery", async t => {
+  const hiddenDom = createDom();
+  const hiddenFake = createFakeDevice();
+  let hiddenGetDevicesCalls = 0;
+  let hiddenRequestCalls = 0;
+  await loadFreshApp(t, {
+    dom: hiddenDom,
+    indexedDb: createIndexedDb(savedStorage()),
+    device: hiddenFake.device,
+    query: "auto-hidden",
+    hidden: true,
+    getDevices: async () => {
+      hiddenGetDevicesCalls += 1;
+      return [hiddenFake.device];
+    },
+    requestDevice: async () => {
+      hiddenRequestCalls += 1;
+      throw new Error("Device chooser must not open");
+    }
+  });
+  await waitFor(() => hiddenDom.elements.get("global-message").textContent.includes("Local workspace ready"), "hidden landing");
+  assert.equal(hiddenGetDevicesCalls, 0);
+  assert.equal(hiddenRequestCalls, 0);
+  assert.equal(hiddenDom.elements.get("connection-label").textContent, "Disconnected");
+});
+
+test("a removed saved preset falls back to the first valid preset", async t => {
+  const dom = createDom();
+  const fake = createFakeDevice();
+  const initial = savedStorage();
+  initial[LOCAL_KEYS.deviceMetadata] = null;
+  initial[LOCAL_KEYS.settings].lastPresetId = "removed-preset";
+  const indexedDb = createIndexedDb(initial);
+  let bluetoothCalls = 0;
+  await loadFreshApp(t, {
+    dom,
+    indexedDb,
+    device: fake.device,
+    query: "removed-preset",
+    getDevices: async () => {
+      bluetoothCalls += 1;
+      return [fake.device];
+    },
+    requestDevice: async () => {
+      bluetoothCalls += 1;
+      throw new Error("Device chooser must not open");
+    }
+  });
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes('<option value="program-1" selected>'), "preset fallback");
+  assert.equal(bluetoothCalls, 0);
+  assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /<option value="program-2" selected>/);
+});
+
+test("metadata write failure preserves a working manual connection and preset save", async t => {
+  const dom = createDom();
+  const fake = createFakeDevice();
+  const indexedDb = createIndexedDb({}, { failWrites: new Set([LOCAL_KEYS.deviceMetadata]) });
+  let requestDeviceCalls = 0;
+  await loadFreshApp(t, {
+    dom,
+    indexedDb,
+    device: fake.device,
+    query: "metadata-write-failure",
+    requestDevice: async () => {
+      requestDeviceCalls += 1;
+      return fake.device;
+    }
+  });
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Local workspace ready"), "first landing");
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "toggle-connection" } }) } });
+  await waitFor(() => dom.elements.get("connection-label").textContent === "Volcano connected" && dom.elements.get("global-message").textContent.includes("newest local defaults could not be saved"), "manual connection with metadata warning");
+  assert.equal(requestDeviceCalls, 1);
+  assert.equal(indexedDb.values.get(LOCAL_KEYS.settings).lastPresetId, "program-1");
+  assert.equal(indexedDb.values.has(LOCAL_KEYS.deviceMetadata), false);
+  assert.deepEqual(fake.writes, []);
+});
+
+test("first manual connection saves Volcano metadata and local defaults", async t => {
+  const dom = createDom();
+  const fake = createFakeDevice();
+  const initial = { [LOCAL_KEYS.calibrationState]: savedStorage()[LOCAL_KEYS.calibrationState] };
+  const indexedDb = createIndexedDb(initial);
+  let getDevicesCalls = 0;
+  let requestDeviceCalls = 0;
+  await loadFreshApp(t, {
+    dom,
+    indexedDb,
+    device: fake.device,
+    query: "first-manual-connection",
+    getDevices: async () => {
+      getDevicesCalls += 1;
+      return [fake.device];
+    },
+    requestDevice: async () => {
+      requestDeviceCalls += 1;
+      return fake.device;
+    }
+  });
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Local workspace ready"), "first landing");
+  assert.equal(getDevicesCalls, 0);
+  dom.handlers.click({ target: { closest: () => ({ dataset: { action: "toggle-connection" } }) } });
+  await waitFor(() => dom.elements.get("global-message").textContent.includes("Connected. Calibrate"), "first manual connection");
+  assert.equal(requestDeviceCalls, 1);
+  const metadata = indexedDb.values.get(LOCAL_KEYS.deviceMetadata);
+  assert.equal(metadata.deviceId, "device-1");
+  assert.equal(metadata.model, "Volcano Hybrid");
+  assert.equal(metadata.serialNumber, "SERIAL123");
+  assert.equal(metadata.firmware, "1.0");
+  assert.equal(metadata.bleFirmware, "2.0");
+  assert.equal(indexedDb.values.get(LOCAL_KEYS.settings).lastPresetId, "program-1");
+  assert.equal(indexedDb.values.get(LOCAL_KEYS.calibrationState).activeProfileId, "profile-1");
+  assert.deepEqual(fake.writes, []);
 });

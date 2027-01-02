@@ -28,4 +28,12 @@ export class SettingsRepository {
     this.state = updated;
     return this.snapshot();
   }
+
+  async setLastPreset(lastPresetId) {
+    const updated = { ...this.state, lastPresetId };
+    assertValidSettings(updated);
+    await this.writeValue(LOCAL_KEYS.settings, updated);
+    this.state = updated;
+    return this.snapshot();
+  }
 }

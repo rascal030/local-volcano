@@ -105,6 +105,7 @@ test("app views preserve timing settings, diagnostic copying, and version inform
   const originalSetTimeout = globalThis.setTimeout;
   let copiedReport = null;
   let clipboardError = null;
+  let bluetoothCalls = 0;
   Object.defineProperty(globalThis, "navigator", {
     configurable: true,
     value: {
@@ -112,6 +113,16 @@ test("app views preserve timing settings, diagnostic copying, and version inform
         writeText: async report => {
           if (clipboardError) throw clipboardError;
           copiedReport = report;
+        }
+      },
+      bluetooth: {
+        getDevices: async () => {
+          bluetoothCalls += 1;
+          throw new Error("getDevices must not be called on first landing");
+        },
+        requestDevice: async () => {
+          bluetoothCalls += 1;
+          throw new Error("requestDevice must not be called on first landing");
         }
       }
     }
@@ -146,6 +157,7 @@ test("app views preserve timing settings, diagnostic copying, and version inform
   assert.match(dom.elements.get("main-content").innerHTML, /Ready when you are/);
   assert.match(dom.elements.get("main-content").innerHTML, /Program 1/);
   assert.equal(dom.elements.get("app-version").textContent, `App v${APP_VERSION}`);
+  assert.equal(bluetoothCalls, 0);
   assert.match(dom.elements.get("main-content").innerHTML, /value="0.5"/);
   assert.match(dom.elements.get("main-content").innerHTML, /6.6 s base \+ 0.5 s top-up/);
   assert.match(dom.elements.get("main-content").innerHTML, /7.1 s/);
@@ -196,7 +208,7 @@ test("app views preserve timing settings, diagnostic copying, and version inform
     preventDefault: () => {}
   });
   await flush();
-  assert.deepEqual(indexedDb.values.get("settings"), { deflationCompensationMs: 800 });
+  assert.deepEqual(indexedDb.values.get("settings"), { deflationCompensationMs: 800, lastPresetId: null });
   assert.match(dom.elements.get("main-content").innerHTML, /value="0.8"/);
   assert.match(dom.elements.get("main-content").innerHTML, /6.6 s base \+ 0.8 s top-up/);
   assert.match(dom.elements.get("main-content").innerHTML, /7.4 s/);
@@ -208,7 +220,7 @@ test("app views preserve timing settings, diagnostic copying, and version inform
     preventDefault: () => {}
   });
   await flush();
-  assert.deepEqual(indexedDb.values.get("settings"), { deflationCompensationMs: 800 });
+  assert.deepEqual(indexedDb.values.get("settings"), { deflationCompensationMs: 800, lastPresetId: null });
   assert.match(dom.elements.get("global-message").textContent, /whole-millisecond increments/);
   assert.deepEqual(requests, ["./presets.json"]);
 });
