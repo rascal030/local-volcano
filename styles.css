@@ -854,6 +854,41 @@ button {
   width: auto;
 }
 
+.balloon-interactive {
+  cursor: pointer;
+  transition: transform 150ms ease, filter 150ms ease;
+}
+
+.balloon-interactive:hover {
+  transform: scale(1.02);
+  filter: brightness(1.15);
+}
+
+.balloon-interactive:active {
+  transform: scale(0.98);
+}
+
+.balloon-interactive:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+
+.heat-indicator {
+  animation: heat-pulse 1s ease-in-out infinite;
+}
+
+@keyframes heat-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+.base-temp-current,
+.base-temp-target {
+  font-variant-numeric: tabular-nums;
+  transition: fill 200ms ease;
+}
+
 .balloon-fill-rect {
   transition: y 300ms ease, height 300ms ease;
 }
@@ -1165,5 +1200,9 @@ button {
   .connection-pill.connecting::after {
     animation: none !important;
     border-right-color: var(--accent);
+  }
+  .heat-indicator {
+    animation: none !important;
+    opacity: 1;
   }
 }

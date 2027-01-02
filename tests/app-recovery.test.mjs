@@ -410,7 +410,7 @@ test("app preserves stale context, recovers stop, and executes the reviewed timi
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(Boolean(fake.state.prjstat1 & 0x2000), true, JSON.stringify({ writes: fake.writes, state: fake.state, message: dom.elements.get("global-message").textContent }));
   assert.equal(fake.state.target, 1800);
-  assert.match(dom.elements.get("main-content").innerHTML, /Filling your balloon/);
+  assert.match(dom.elements.get("main-content").innerHTML, /Specimen expanding/);
 
   click("stop-active");
   await waitFor(() => (fake.state.prjstat1 & 0x3001) === 0, "reviewed run stop");
@@ -718,7 +718,7 @@ test("Manual actuators exclude preset and calibration starts and backgrounding s
   await confirmReviewedManual(dom, fake, "manual-pump-on", "Pump on confirmed.");
 
   clickAction(dom, "navigate", { view: "run" });
-  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Fill your balloon"), "Run view during Manual activity");
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("The Growing Chamber"), "Run view during Manual activity");
   assert.match(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
   assert.match(dom.elements.get("main-content").innerHTML, /manually controlled heater or pump/);
   const writesBeforePreset = fake.writes.length;
@@ -727,7 +727,7 @@ test("Manual actuators exclude preset and calibration starts and backgrounding s
   assert.equal(fake.writes.length, writesBeforePreset);
 
   clickAction(dom, "navigate", { view: "calibrate" });
-  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Balloon calibration"), "Calibrate view during Manual activity");
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Culture Calibration"), "Calibrate view during Manual activity");
   assert.match(dom.elements.get("main-content").innerHTML, /Heat for calibration<\/button>/);
   assert.match(dom.elements.get("main-content").innerHTML, /type="submit" disabled>Heat for calibration/);
   submitForm(dom, "calibration-form", { name: "Test balloon", capacity: "5000", referenceTemperature: "180" });
@@ -759,7 +759,7 @@ test("active calibration disables Manual commands and global Stop retains owners
   });
   await connectManual(dom);
   clickAction(dom, "navigate", { view: "calibrate" });
-  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Balloon calibration"), "calibration view");
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Culture Calibration"), "calibration view");
   submitForm(dom, "calibration-form", { name: "Test balloon", capacity: "5000", referenceTemperature: "180" });
   await waitFor(() => fake.writes.includes(VOLCANO_UUIDS.heaterOn), "active calibration heater");
   await openManual(dom);
@@ -835,11 +835,11 @@ test("idle keepalive prevents stale controls and foreground recovery remains rea
   assert.ok(idleTimer);
 
   clickAction(dom, "navigate", { view: "calibrate" });
-  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Balloon calibration"), "ready calibration guidance");
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Culture Calibration"), "ready calibration guidance");
   assert.match(dom.elements.get("main-content").innerHTML, /The app will heat to the reference temperature/);
   assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /Connect the Volcano first/);
   clickAction(dom, "navigate", { view: "run" });
-  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Fill your balloon"), "ready Run view");
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("The Growing Chamber"), "ready Run view");
   assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
 
   const readsBeforePoll = fake.reads.length;
@@ -869,7 +869,7 @@ test("idle keepalive prevents stale controls and foreground recovery remains rea
   assert.equal(dom.elements.get("connection-label").textContent, "Volcano connected");
   assert.deepEqual(fake.writes, []);
   clickAction(dom, "navigate", { view: "run" });
-  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Fill your balloon"), "recovered Run view");
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("The Growing Chamber"), "recovered Run view");
   assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
   assert.deepEqual(fake.writes, []);
 });
@@ -970,7 +970,7 @@ test("routine notifications do not flicker readiness but active actuators still 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(dom.elements.get("global-stop-button").hidden, false);
   clickAction(dom, "navigate", { view: "run" });
-  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Fill your balloon"), "Run view with notified heater");
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("The Growing Chamber"), "Run view with notified heater");
   assert.match(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
   await openManual(dom);
   assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /data-action="manual-heater-off"[^>]*disabled/);
@@ -979,7 +979,7 @@ test("routine notifications do not flicker readiness but active actuators still 
   await idleTimer.callback();
   assert.equal(dom.elements.get("global-stop-button").hidden, true);
   clickAction(dom, "navigate", { view: "run" });
-  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Fill your balloon"), "Run view after complete off status");
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("The Growing Chamber"), "Run view after complete off status");
   assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
 
   fake.emit(VOLCANO_UUIDS.prjstat2, uint16(0x0040));

@@ -1,18 +1,18 @@
-import { CalibrationSession } from "./calibration.js?v=0.3.2";
-import { CalibrationRepository } from "./calibration-store.js?v=0.3.2";
-import { BleDiagnostics } from "./ble-diagnostics.js?v=0.3.2";
-import { canPollIdleStatus, createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "./connection-health.js?v=0.3.2";
-import { VolcanoControl } from "./control.js?v=0.3.2";
-import { PresetRunner } from "./execution.js?v=0.3.2";
-import { GitPresetSource, calculatePresetSchedule } from "./presets.js?v=0.3.2";
-import { APP_VERSION } from "./version.js?v=0.3.2";
-import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js?v=0.3.2";
-import { SettingsRepository } from "./settings-store.js?v=0.3.2";
-import { DeviceRepository } from "./device-store.js?v=0.3.2";
-import { VolcanoReadonlyClient } from "./volcano-ble.js?v=0.3.2";
-import { assertNoFault } from "./temperature.js?v=0.3.2";
-import { createHaptics, isHapticSupported } from "./haptics.js?v=0.3.2";
-import { createFillProgress, renderBalloonSvg, renderStepTimeline, renderPresetTimelineBar } from "./fill-progress.js?v=0.3.2";
+import { CalibrationSession } from "./calibration.js?v=0.3.3";
+import { CalibrationRepository } from "./calibration-store.js?v=0.3.3";
+import { BleDiagnostics } from "./ble-diagnostics.js?v=0.3.3";
+import { canPollIdleStatus, createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "./connection-health.js?v=0.3.3";
+import { VolcanoControl } from "./control.js?v=0.3.3";
+import { PresetRunner } from "./execution.js?v=0.3.3";
+import { GitPresetSource, calculatePresetSchedule } from "./presets.js?v=0.3.3";
+import { APP_VERSION } from "./version.js?v=0.3.3";
+import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js?v=0.3.3";
+import { SettingsRepository } from "./settings-store.js?v=0.3.3";
+import { DeviceRepository } from "./device-store.js?v=0.3.3";
+import { VolcanoReadonlyClient } from "./volcano-ble.js?v=0.3.3";
+import { assertNoFault } from "./temperature.js?v=0.3.3";
+import { createHaptics, isHapticSupported } from "./haptics.js?v=0.3.3";
+import { createFillProgress, renderBalloonSvg, renderStepTimeline, renderPresetTimelineBar } from "./fill-progress.js?v=0.3.3";
 
 const byId = id => document.getElementById(id);
 const IDLE_STATUS_POLL_MS = 2000;
@@ -390,19 +390,19 @@ function runnerStateLabel(snapshot) {
   switch (snapshot.state) {
     case "heating":
       return current !== null && target !== null
-        ? `Heating: ${formatTemperature(current)} → ${formatTemperature(target)}`
-        : "Heating up…";
+        ? `Preparing growth medium: ${formatTemperature(current)} → ${formatTemperature(target)}`
+        : "Warming up the growth chamber…";
     case "transition":
       return current !== null && target !== null
-        ? `Heating: ${formatTemperature(current)} → ${formatTemperature(target)}`
-        : "Switching temperature…";
+        ? `Adjusting climate: ${formatTemperature(current)} → ${formatTemperature(target)}`
+        : "Adjusting the climate…";
     case "filling":
-      return `Filling step ${(snapshot.stepIndex ?? 0) + 1} of ${currentSchedule()?.steps.length ?? "?"}…`;
-    case "stopping": return "Stopping…";
-    case "stopped": return "Stopped";
-    case "aborted": return "Aborted — verify device";
-    case "unknown": return "State unknown — verify device";
-    case "complete": return "Target reached";
+      return `Cultivating step ${(snapshot.stepIndex ?? 0) + 1} of ${currentSchedule()?.steps.length ?? "?"}…`;
+    case "stopping": return "Halting experiment…";
+    case "stopped": return "Experiment halted";
+    case "aborted": return "Experiment aborted — verify device";
+    case "unknown": return "Specimen status unknown — verify device";
+    case "complete": return "Specimen fully grown!";
     default: return snapshot.message ?? "";
   }
 }
@@ -414,12 +414,12 @@ function renderRunProgress(snapshot) {
   const stateLabel = runnerStateLabel(snapshot);
 
   return `<div class="balloon-hero">
-    ${renderBalloonSvg(progress, { size: 170 })}
+    ${renderBalloonSvg(progress, { size: 170, interactive: true, action: "stop-run", currentTemp: state.live.currentTemperature, targetTemp: state.live.targetTemperature })}
     <p class="balloon-hero-state" id="run-state-message">${escapeHtml(stateLabel)}</p>
     <p class="balloon-hero-time" id="run-progress-text">${formatDuration(snapshot.elapsedMs)} / ${formatDuration(snapshot.totalDurationMs)}</p>
     ${renderStepTimeline(progress.steps)}
     ${snapshot.error ? `<p class="callout callout-danger">${escapeHtml(snapshot.error)}</p>` : ""}
-    <div class="button-row"><button class="button button-stop" data-action="stop-run" type="button">Stop heater &amp; pump</button></div>
+    <div class="button-row"><button class="button button-stop" data-action="stop-run" type="button">Halt experiment</button></div>
   </div>`;
 }
 
@@ -427,12 +427,13 @@ function renderBalloonHeroIdle() {
   const schedule = currentSchedule();
   const preset = selectedPreset();
   const profile = activeProfile();
+  const canStart = presetStartReady();
   const fakeSnapshot = { elapsedMs: 0, totalDurationMs: schedule?.totalDurationMs ?? 0, state: "idle", stepIndex: 0 };
   const progress = createFillProgress({ schedule, snapshot: fakeSnapshot, profile });
 
   return `<div class="balloon-hero balloon-hero-idle">
-    ${renderBalloonSvg(progress, { size: 150 })}
-    <p class="balloon-hero-label">${preset && profile ? `Ready to fill · ${escapeHtml(preset.name)}` : "Select a preset and calibration to begin"}</p>
+    ${renderBalloonSvg(progress, { size: 150, interactive: canStart, action: canStart ? "request-start" : "", currentTemp: state.live.currentTemperature, targetTemp: state.live.targetTemperature })}
+    <p class="balloon-hero-label">${preset && profile ? `Specimen ready · ${escapeHtml(preset.name)}` : "Select a preset and calibration to begin"}</p>
     ${schedule ? renderStepTimeline(progress.steps, { showLabels: true }) : ""}
   </div>`;
 }
@@ -478,7 +479,7 @@ function renderRunView() {
   const currentStep = schedule && snapshot ? schedule.steps[snapshot.stepIndex] : null;
 
   if (isRunning) {
-    return `<div class="section-heading"><div><span class="eyebrow">Balloon workflow</span><h2>Filling your balloon</h2><p>Keep the app open and your screen unlocked.</p></div><span class="badge">Local BLE</span></div>
+    return `<div class="section-heading"><div><span class="eyebrow">Dr. Greenthumb's Laboratory</span><h2>Specimen expanding</h2><p>Keep the app open and your screen unlocked.</p></div><span class="badge">Local BLE</span></div>
       ${renderRecoveryContext()}
       ${renderRunProgress(snapshot)}
       <div class="run-secondary-metrics">
@@ -489,7 +490,7 @@ function renderRunView() {
       <p class="callout callout-warning">Backgrounding aborts the sequence. Stop commands can fail if Bluetooth drops; always verify the device physically.</p>`;
   }
 
-  return `<div class="section-heading"><div><span class="eyebrow">Balloon workflow</span><h2>Fill your balloon</h2><p>Calibrated base plus local top-up; heat-up transitions are excluded.</p></div><span class="badge badge-neutral">Local BLE</span></div>
+  return `<div class="section-heading"><div><span class="eyebrow">Dr. Greenthumb's Laboratory</span><h2>The Growing Chamber</h2><p>Calibrated base plus local top-up; heat-up transitions are excluded.</p></div><span class="badge badge-neutral">Local BLE</span></div>
     ${renderRecoveryContext()}
     ${renderBalloonHeroIdle()}
     <div class="run-secondary-metrics">
@@ -509,7 +510,7 @@ function renderRunView() {
         ${!profile ? `<p class="callout callout-warning">Calibrate a balloon before running a preset. <button class="button button-secondary button-compact" data-action="navigate" data-view="calibrate" type="button">Open Calibrate</button></p>` : ""}
         ${schedule ? renderSchedule(schedule) : `<div class="empty-state">${state.catalog.length ? "Loading schedule…" : "No presets available."}</div>`}
       </div>
-      <div class="button-row"><button class="button button-start" data-action="request-start" type="button" ${canStart ? "" : "disabled"}>Review &amp; start filling</button></div>
+      <div class="button-row"><button class="button button-start" data-action="request-start" type="button" ${canStart ? "" : "disabled"}>Initiate growth sequence</button></div>
       ${snapshot?.error && !snapshot.active ? `<p class="callout callout-danger">${escapeHtml(snapshot.error)}</p>` : ""}
     </section>
     <p class="callout callout-warning">Keep this app open and your screen unlocked. Backgrounding aborts the sequence. Stop commands can fail if Bluetooth drops; always verify the device physically.</p>`;
@@ -517,7 +518,7 @@ function renderRunView() {
 
 function renderPresetsView() {
   const profile = activeProfile();
-  return `<div class="section-heading"><div><span class="eyebrow">Git bootstrap</span><h2>Preset library</h2><p>Public, non-private definitions. Add or rename presets through Git; this list is read-only on your phone.</p></div><span class="badge badge-neutral">${state.catalog.length}/5 presets</span></div>
+  return `<div class="section-heading"><div><span class="eyebrow">Specimen Library</span><h2>Growth Recipes</h2><p>Public, non-private definitions. Add or rename presets through Git; this list is read-only on your phone.</p></div><span class="badge badge-neutral">${state.catalog.length}/5 presets</span></div>
     <div class="preset-grid">${state.catalog.map(preset => {
       let duration = null;
       if (profile) {
@@ -560,7 +561,7 @@ function renderCalibrateView() {
     : !hasFreshCompleteStatus()
       ? "Refresh status or reconnect before calibrating. Once ready, the app will heat to the reference temperature, wait for your fill command, then wait for “Balloon full”."
       : "The app will heat to the reference temperature, wait for your fill command, then wait for “Balloon full”.";
-  return `<div class="section-heading"><div><span class="eyebrow">On-device only</span><h2>Balloon calibration</h2><p>Profiles save automatically in this browser. Recalibrate whenever the balloon changes.</p></div><span class="badge">IndexedDB</span></div>
+  return `<div class="section-heading"><div><span class="eyebrow">Specimen Preparation</span><h2>Culture Calibration</h2><p>Profiles save automatically in this browser. Recalibrate whenever the balloon changes.</p></div><span class="badge">IndexedDB</span></div>
     ${state.pendingCalibration ? `<section class="card"><h2>Calibration measured</h2><p class="muted">The device stopped, but the local save needs attention.</p><p class="callout callout-warning">Measured active fill: ${formatDuration(state.pendingCalibration.fullFillMs)}</p><div class="button-row"><button class="button button-primary" data-action="save-pending-calibration" type="button">Save on this iPhone</button></div></section>` : ""}
     ${snapshot && (snapshot.active || ["ready", "stopping", "unknown", "aborted"].includes(snapshot.state)) ? renderCalibrationSession(snapshot) : ""}
     <div class="profile-grid">${state.calibrationState.profiles.map(profile => `<article class="card profile-card ${profile.id === state.calibrationState.activeProfileId ? "selected" : ""}">
@@ -778,6 +779,14 @@ function updateLiveRegions() {
     });
     document.querySelectorAll(".balloon-percent-text").forEach(text => {
       text.textContent = `${progress.displayPercent}%`;
+    });
+    const current = state.live.currentTemperature ?? runner.currentTemperature;
+    const target = state.live.targetTemperature ?? runner.targetTemperature;
+    document.querySelectorAll(".base-temp-current").forEach(text => {
+      if (current !== null && current !== undefined) text.textContent = `${current.toFixed(0)}°`;
+    });
+    document.querySelectorAll(".base-temp-target").forEach(text => {
+      if (target !== null && target !== undefined) text.textContent = `→ ${target.toFixed(0)}°`;
     });
   }
   const calibrationElapsed = byId("calibration-elapsed");

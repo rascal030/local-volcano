@@ -83,7 +83,7 @@ export function createFillProgress({ schedule, snapshot, profile }) {
   };
 }
 
-export function renderBalloonSvg(progress, { size = 200 } = {}) {
+export function renderBalloonSvg(progress, { size = 200, interactive = false, action = "", currentTemp = null, targetTemp = null } = {}) {
   const fillPercent = progress.displayPercent;
   const W = size;
   const H = size * 1.7;
@@ -102,11 +102,12 @@ export function renderBalloonSvg(progress, { size = 200 } = {}) {
   const connTop = balloonBottom;
   const connBottom = H * 0.75;
 
-  // Base: truncated cone (wider at bottom)
+  // Base: truncated cone with rounded bottom (wider at bottom)
   const baseTop = connBottom;
   const baseBottom = H * 0.97;
   const baseTopW = W * 0.3;
   const baseBottomW = W * 0.7;
+  const baseRoundR = W * 0.08;
 
   // Fill geometry
   const fillY = balloonBottom - (balloonH * fillPercent / 100);
@@ -125,14 +126,20 @@ export function renderBalloonSvg(progress, { size = 200 } = {}) {
 
   const basePath = `M ${cx - baseTopW / 2} ${baseTop}
     L ${cx + baseTopW / 2} ${baseTop}
-    L ${cx + baseBottomW / 2} ${baseBottom}
-    L ${cx - baseBottomW / 2} ${baseBottom}
+    L ${cx + baseBottomW / 2} ${baseBottom - baseRoundR}
+    Q ${cx + baseBottomW / 2} ${baseBottom} ${cx + baseBottomW / 2 - baseRoundR} ${baseBottom}
+    L ${cx - baseBottomW / 2 + baseRoundR} ${baseBottom}
+    Q ${cx - baseBottomW / 2} ${baseBottom} ${cx - baseBottomW / 2} ${baseBottom - baseRoundR}
     Z`;
 
   const clipId = "balloon-clip";
   const gradId = "fill-grad";
 
-  return `<svg class="balloon-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Balloon fill: ${fillPercent}% of target">
+  const interactiveAttrs = interactive && action
+    ? ` class="balloon-svg balloon-interactive" data-action="${action}" role="button" tabindex="0" style="cursor:pointer"`
+    : ` class="balloon-svg"`;
+
+  return `<svg${interactiveAttrs} viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Balloon fill: ${fillPercent}% of target${interactive && action ? '. Tap to ' + (action === 'request-start' ? 'start' : 'stop') : ''}">
     <defs>
       <clipPath id="${clipId}"><path d="${balloonPath}"/></clipPath>
       <linearGradient id="${gradId}" x1="0" y1="1" x2="0" y2="0">
@@ -148,8 +155,12 @@ export function renderBalloonSvg(progress, { size = 200 } = {}) {
 
     <!-- Base (cone) -->
     <path d="${basePath}" fill="url(#base-grad)" stroke="rgba(148,163,184,0.3)" stroke-width="1.5"/>
-    <!-- Base display panel -->
-    <rect x="${cx - W * 0.12}" y="${baseTop + (baseBottom - baseTop) * 0.3}" width="${W * 0.24}" height="${(baseBottom - baseTop) * 0.3}" rx="3" fill="#0f172a" stroke="rgba(148,163,184,0.2)" stroke-width="1"/>
+    <!-- Base display panel with temperature -->
+    <rect x="${cx - W * 0.14}" y="${baseTop + (baseBottom - baseTop) * 0.25}" width="${W * 0.28}" height="${(baseBottom - baseTop) * 0.35}" rx="4" fill="#0f172a" stroke="rgba(148,163,184,0.2)" stroke-width="1"/>
+    ${currentTemp !== null ? `<text x="${cx}" y="${baseTop + (baseBottom - baseTop) * 0.25 + (baseBottom - baseTop) * 0.18}" text-anchor="middle" class="base-temp-current" fill="${stepColor}" font-size="${W * 0.075}" font-weight="700" font-family="ui-monospace, monospace">${currentTemp.toFixed(0)}°</text>` : ""}
+    ${targetTemp !== null ? `<text x="${cx}" y="${baseTop + (baseBottom - baseTop) * 0.25 + (baseBottom - baseTop) * 0.32}" text-anchor="middle" class="base-temp-target" fill="#64748b" font-size="${W * 0.045}" font-family="ui-monospace, monospace">→ ${targetTemp.toFixed(0)}°</text>` : ""}
+    <!-- Heat indicator (glowing dot when heating) -->
+    ${progress.runnerState === "heating" || progress.runnerState === "transition" ? `<circle cx="${cx + W * 0.18}" cy="${baseTop + (baseBottom - baseTop) * 0.15}" r="${W * 0.02}" fill="#fb7185" class="heat-indicator"/>` : ""}
 
     <!-- Connector -->
     <rect x="${cx - connW / 2}" y="${connTop}" width="${connW}" height="${connBottom - connTop}" rx="2" fill="#475569" stroke="rgba(148,163,184,0.3)" stroke-width="1"/>
@@ -170,6 +181,7 @@ export function renderBalloonSvg(progress, { size = 200 } = {}) {
     <text x="${cx}" y="${balloonTop + balloonH * 0.45}" text-anchor="middle"
       class="balloon-percent-text" fill="#e8eef7" font-size="${W * 0.16}" font-weight="800">${fillPercent}%</text>
     ${progress.estimatedMl !== null ? `<text x="${cx}" y="${balloonTop + balloonH * 0.45 + W * 0.1}" text-anchor="middle" class="balloon-volume-text" fill="#94a3b8" font-size="${W * 0.07}">~${(progress.estimatedMl / 1000).toFixed(1)} L</text>` : ""}
+    ${interactive && action ? `<text x="${cx}" y="${H * 0.99}" text-anchor="middle" fill="${stepColor}" font-size="${W * 0.06}" font-weight="600" opacity="0.7">${action === "request-start" ? "▶ Tap to begin experiment" : "■ Tap to halt"}</text>` : ""}
   </svg>`;
 }
 
