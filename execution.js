@@ -77,14 +77,14 @@ export class PresetRunner {
     this.emit();
   }
 
-  start(preset, fullFillMs) {
+  start(preset, fullFillMs, { deflationCompensationMs = 0 } = {}) {
     if (this.active || this.state === "stopping") {
       throw new Error("A sequence is already active.");
     }
     if (this.state === "unknown") {
       throw new Error("Device state is unknown. Reconnect before starting.");
     }
-    this.schedule = calculatePresetSchedule(preset, fullFillMs);
+    this.schedule = calculatePresetSchedule(preset, fullFillMs, { deflationCompensationMs });
     this.stepIndex = 0;
     this.elapsedMs = 0;
     this.error = null;

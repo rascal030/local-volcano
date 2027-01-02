@@ -1,3 +1,5 @@
+import { SETTING_LIMITS } from "./settings.js";
+
 export const PRESET_LIMITS = Object.freeze({
   maxPresets: 5,
   maxSteps: 12,
@@ -116,34 +118,53 @@ export function normalizePresetCatalog(catalog) {
   };
 }
 
-export function calculatePresetSchedule(preset, fullFillMs) {
+export function calculatePresetSchedule(preset, fullFillMs, { deflationCompensationMs = 0 } = {}) {
   assertValidPresetCatalog({ schemaVersion: 1, presets: [preset] });
   if (!Number.isInteger(fullFillMs) || fullFillMs <= 0) {
     throw new Error("Full-fill time must be a positive integer number of milliseconds.");
   }
+  if (!Number.isInteger(deflationCompensationMs) || deflationCompensationMs < SETTING_LIMITS.minDeflationCompensationMs || deflationCompensationMs > SETTING_LIMITS.maxDeflationCompensationMs) {
+    throw new Error(`Deflation compensation must be an integer from ${SETTING_LIMITS.minDeflationCompensationMs} through ${SETTING_LIMITS.maxDeflationCompensationMs} ms.`);
+  }
   const normalized = normalizePresetCatalog({ schemaVersion: 1, presets: [preset] }).presets[0];
   let cumulativeBasisPoints = 0;
+  let previousCalibratedEndMs = 0;
   let previousEndMs = 0;
   const steps = normalized.steps.map((step, index) => {
-    const startMs = previousEndMs;
+    const calibratedStartMs = previousCalibratedEndMs;
     cumulativeBasisPoints += Math.round(step.sharePercent * 100);
-    const endMs = index === normalized.steps.length - 1
+    const calibratedEndMs = index === normalized.steps.length - 1
       ? fullFillMs
       : Math.round(fullFillMs * cumulativeBasisPoints / 10000);
+    const baseDurationMs = calibratedEndMs - calibratedStartMs;
+    const startMs = previousEndMs;
+    const durationMs = baseDurationMs + deflationCompensationMs;
+    const endMs = startMs + durationMs;
+    previousCalibratedEndMs = calibratedEndMs;
     previousEndMs = endMs;
     return {
       index,
       temperatureC: step.temperatureC,
       sharePercent: step.sharePercent,
+      baseDurationMs,
+      compensationMs: deflationCompensationMs,
       startMs,
       endMs,
-      durationMs: endMs - startMs
+      durationMs
     };
   });
-  if (steps.some(step => step.durationMs <= 0)) {
+  if (steps.some(step => step.baseDurationMs <= 0)) {
     throw new Error("Full-fill time is too short for the preset’s step count.");
   }
-  return { presetId: normalized.id, steps, totalDurationMs: fullFillMs };
+  const totalCompensationMs = deflationCompensationMs * steps.length;
+  return {
+    presetId: normalized.id,
+    steps,
+    calibratedDurationMs: fullFillMs,
+    deflationCompensationMs,
+    totalCompensationMs,
+    totalDurationMs: fullFillMs + totalCompensationMs
+  };
 }
 
 export class GitPresetSource {

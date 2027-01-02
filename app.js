@@ -6,6 +6,8 @@ import { VolcanoControl } from "./control.js";
 import { PresetRunner } from "./execution.js";
 import { GitPresetSource, calculatePresetSchedule } from "./presets.js";
 import { APP_VERSION } from "./version.js";
+import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js";
+import { SettingsRepository } from "./settings-store.js";
 import { VolcanoReadonlyClient } from "./volcano-ble.js";
 
 const byId = id => document.getElementById(id);
@@ -14,6 +16,8 @@ const state = {
   catalog: [],
   selectedPresetId: null,
   repository: new CalibrationRepository(),
+  settingsRepository: new SettingsRepository(),
+  settings: { ...DEFAULT_SETTINGS },
   calibrationState: { profiles: [], activeProfileId: null },
   client: null,
   control: null,
@@ -23,6 +27,7 @@ const state = {
   calibrationSnapshot: null,
   calibrationDraft: null,
   pendingCalibration: null,
+  pendingStart: null,
   connected: false,
   connecting: false,
   connectionAttemptCounter: 0,
@@ -61,12 +66,11 @@ function formatDuration(milliseconds) {
   if (milliseconds === null || milliseconds === undefined || !Number.isFinite(milliseconds)) {
     return "—";
   }
-  const seconds = milliseconds / 1000;
-  if (seconds < 60) {
-    return `${seconds.toFixed(seconds < 10 ? 1 : 0)} s`;
-  }
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}m ${Math.round(seconds % 60)}s`;
+  const totalTenths = Math.round(milliseconds / 100);
+  const minutes = Math.floor(totalTenths / 600);
+  const seconds = (totalTenths - minutes * 600) / 10;
+  const secondsLabel = Number.isInteger(seconds) ? seconds.toFixed(0) : seconds.toFixed(1);
+  return minutes > 0 ? `${minutes}m ${secondsLabel}s` : `${secondsLabel} s`;
 }
 
 function formatTemperature(value) {
@@ -131,10 +135,16 @@ function currentSchedule() {
   const profile = activeProfile();
   if (!preset || !profile) return null;
   try {
-    return calculatePresetSchedule(preset, profile.fullFillMs);
+    return calculatePresetSchedule(preset, profile.fullFillMs, {
+      deflationCompensationMs: state.settings.deflationCompensationMs
+    });
   } catch {
     return null;
   }
+}
+
+function timingEditLocked() {
+  return Boolean(state.pendingStart) || Boolean(state.runner?.active) || ["stopping", "unknown"].includes(state.runner?.state) || Boolean(state.calibrationSession?.active) || ["stopping", "unknown"].includes(state.calibrationSession?.state);
 }
 
 function showToast(message) {
@@ -205,8 +215,8 @@ function renderSchedule(schedule) {
     const complete = snapshot?.state === "complete" || (snapshot && step.index < snapshot.stepIndex);
     return `<li class="schedule-item ${active ? "active" : ""} ${complete ? "complete" : ""}">
       <span class="step-number">${step.index + 1}</span>
-      <span><span class="step-temp">${step.temperatureC} °C</span><br><span class="muted">${step.sharePercent.toFixed(2)}% of active fill</span></span>
-      <span class="step-meta">${formatDuration(step.durationMs)}<br>${formatDuration(step.startMs)} – ${formatDuration(step.endMs)}</span>
+      <span><span class="step-temp">${step.temperatureC} °C</span><br><span class="muted">${step.sharePercent.toFixed(2)}% calibrated base</span></span>
+      <span class="step-meta">${formatDuration(step.durationMs)}<br><span class="timing-breakdown">${formatDuration(step.baseDurationMs)} base + ${formatDuration(step.compensationMs)} top-up</span><br>${formatDuration(step.startMs)} – ${formatDuration(step.endMs)}</span>
     </li>`;
   }).join("")}</ol>`;
 }
@@ -230,13 +240,32 @@ function renderRecoveryContext() {
   return `<p class="callout callout-warning" id="recovery-context">${escapeHtml(message)}</p>`;
 }
 
+function renderTimingSettings(schedule) {
+  const locked = timingEditLocked();
+  const compensationMs = state.settings.deflationCompensationMs;
+  const stepCount = schedule?.steps.length ?? selectedPreset()?.steps.length ?? 0;
+  const totalCompensationMs = compensationMs * stepCount;
+  const minSeconds = SETTING_LIMITS.minDeflationCompensationMs / 1000;
+  const maxSeconds = SETTING_LIMITS.maxDeflationCompensationMs / 1000;
+  return `<section class="timing-settings" aria-labelledby="timing-settings-title">
+    <div class="card-header"><div><h2 id="timing-settings-title">Deflation compensation</h2><p class="muted">One local setting · default 0.5 s per step</p></div><span class="badge badge-neutral">IndexedDB</span></div>
+    <form id="timing-settings-form" class="timing-form">
+      <label class="field">Extra pump time per step (seconds)<input class="input" name="deflationCompensationSeconds" type="number" min="${minSeconds}" max="${maxSeconds}" step="0.1" required value="${compensationMs / 1000}" ${locked ? "disabled" : ""}></label>
+      <button class="button button-secondary" type="submit" ${locked ? "disabled" : ""}>Save timing</button>
+    </form>
+    <p class="muted">${stepCount ? `Adds ${formatDuration(compensationMs)} to each of ${stepCount} steps · ${formatDuration(totalCompensationMs)} total top-up.` : "Select a preset to calculate the total top-up."}</p>
+    ${locked ? `<p class="muted">Timing edits are locked during Start review, execution, calibration, or uncertain device state.</p>` : ""}
+    <p class="callout callout-warning">The default is a starting point, not a measured deflation rate. Extra pump time can overfill the balloon; adjust only with supervision and stop if the endpoint seems excessive.</p>
+  </section>`;
+}
+
 function renderRunView() {
   const preset = selectedPreset();
   const profile = activeProfile();
   const schedule = currentSchedule();
   const snapshot = state.runnerSnapshot;
   const canStart = state.connected && hasFreshCompleteStatus() && state.control && preset && profile && schedule && !snapshot?.active && !["stopping", "unknown"].includes(snapshot?.state) && !state.calibrationSession?.active && !state.connecting;
-  return `<div class="section-heading"><div><span class="eyebrow">Balloon workflow</span><h2>Ready when you are</h2><p>Estimated active-fill time; heat-up transitions are excluded.</p></div><span class="badge badge-neutral">Local BLE</span></div>
+  return `<div class="section-heading"><div><span class="eyebrow">Balloon workflow</span><h2>Ready when you are</h2><p>Calibrated base plus local top-up; heat-up transitions are excluded.</p></div><span class="badge badge-neutral">Local BLE</span></div>
     ${renderRecoveryContext()}
     <div class="metrics-grid">
       <div class="metric"><span class="metric-label">Current temperature</span><span class="metric-value" data-live="current-temperature">${formatTemperature(state.live.currentTemperature)}</span></div>
@@ -248,6 +277,7 @@ function renderRunView() {
         <label class="field">Preset<select class="select" id="run-preset">${optionItems(state.catalog, state.selectedPresetId, "id", "name")}</select></label>
         <label class="field">Balloon calibration<select class="select" id="run-profile">${optionItems(state.calibrationState.profiles, state.calibrationState.activeProfileId, "id", "name")}</select></label>
       </div>
+      ${renderTimingSettings(schedule)}
       ${!profile ? `<p class="callout callout-warning">Calibrate a balloon before running a preset. <button class="button button-secondary button-compact" data-action="navigate" data-view="calibrate" type="button">Open Calibrate</button></p>` : ""}
       ${schedule ? renderSchedule(schedule) : `<div class="empty-state">${state.catalog.length ? "Loading schedule…" : "No presets available."}</div>`}
       ${snapshot?.active || ["stopping", "unknown"].includes(snapshot?.state) ? renderRunProgress(snapshot) : `<div class="button-row"><button class="button button-start" data-action="request-start" type="button" ${canStart ? "" : "disabled"}>Review &amp; start</button></div>`}
@@ -262,12 +292,12 @@ function renderPresetsView() {
     <div class="preset-grid">${state.catalog.map(preset => {
       let duration = null;
       if (profile) {
-        try { duration = calculatePresetSchedule(preset, profile.fullFillMs).totalDurationMs; } catch {}
+        try { duration = calculatePresetSchedule(preset, profile.fullFillMs, { deflationCompensationMs: state.settings.deflationCompensationMs }).totalDurationMs; } catch {}
       }
       return `<article class="card preset-card ${preset.id === state.selectedPresetId ? "selected" : ""}">
         <div class="preset-card-header"><div><span class="eyebrow">${escapeHtml(preset.id)}</span><h3>${escapeHtml(preset.name)}</h3></div><span class="badge badge-neutral">Git</span></div>
         <ol class="step-list">${preset.steps.map((step, index) => `<li class="step-item"><span class="step-number">${index + 1}</span><span class="step-temp">${step.temperatureC} °C</span><span class="step-meta">${step.sharePercent.toFixed(2)}%</span></li>`).join("")}</ol>
-        <div class="run-summary"><span class="muted">Estimated active fill</span><strong>${duration === null ? "Calibrate for timing" : formatDuration(duration)}</strong></div>
+        <div class="run-summary"><span class="muted">Estimated active fill · includes ${formatDuration(state.settings.deflationCompensationMs)} top-up / step</span><strong>${duration === null ? "Calibrate for timing" : formatDuration(duration)}</strong></div>
         <button class="button button-secondary" data-action="use-preset" data-id="${escapeHtml(preset.id)}" type="button">Use this preset</button>
       </article>`;
     }).join("")}</div>
@@ -473,6 +503,8 @@ function detachConnection({ preserveLastConfirmed = false } = {}) {
   }
   const runner = state.runner;
   const calibration = state.calibrationSession;
+  state.pendingStart = null;
+  byId("start-modal").hidden = true;
   state.activeAttemptId = null;
   if (!preserveLastConfirmed) {
     runner?.reset();
@@ -709,6 +741,25 @@ async function completeCalibration() {
   await savePendingCalibration();
 }
 
+async function saveTimingSettings(form) {
+  if (timingEditLocked()) {
+    throw new Error("Timing edits are locked during Start review, execution, calibration, or uncertain device state.");
+  }
+  const data = new FormData(form);
+  const raw = String(data.get("deflationCompensationSeconds") ?? "").trim();
+  const seconds = Number(raw);
+  const exactMs = seconds * 1000;
+  const compensationMs = Math.round(exactMs);
+  if (raw === "" || !Number.isFinite(seconds) || exactMs < SETTING_LIMITS.minDeflationCompensationMs || exactMs > SETTING_LIMITS.maxDeflationCompensationMs || Math.abs(exactMs - compensationMs) > 0.000001) {
+    throw new Error(`Enter extra pump time from ${SETTING_LIMITS.minDeflationCompensationMs / 1000} to ${SETTING_LIMITS.maxDeflationCompensationMs / 1000} seconds in whole-millisecond increments.`);
+  }
+  state.settings = await state.settingsRepository.setDeflationCompensation(compensationMs);
+  state.error = null;
+  state.message = "Timing setting saved only on this iPhone.";
+  render();
+  showToast("Timing setting saved locally");
+}
+
 function openStartModal() {
   const preset = selectedPreset();
   const profile = activeProfile();
@@ -716,19 +767,27 @@ function openStartModal() {
   if (!state.connected || !hasFreshCompleteStatus() || !state.control || !preset || !profile || !schedule || state.calibrationSession?.active) {
     throw new Error("Connect a device, preset, and calibrated balloon before starting. Stop any active calibration first.");
   }
-  byId("start-modal-content").innerHTML = `<span class="eyebrow">Confirm actuator commands</span><h2 id="start-modal-title">Start ${escapeHtml(preset.name)}?</h2><p class="muted">${escapeHtml(profile.name)} · estimated active fill ${formatDuration(schedule.totalDurationMs)}</p><ol class="step-list">${schedule.steps.map(step => `<li class="step-item"><span class="step-number">${step.index + 1}</span><span class="step-temp">${step.temperatureC} °C</span><span class="step-meta">${formatDuration(step.durationMs)}</span></li>`).join("")}</ol><p class="callout callout-warning">This will enable the heater and pump. Keep the app open and your screen unlocked. The pump pauses during temperature transitions.</p>`;
+  state.pendingStart = {
+    preset: structuredClone(preset),
+    fullFillMs: profile.fullFillMs,
+    deflationCompensationMs: schedule.deflationCompensationMs
+  };
+  byId("start-modal-content").innerHTML = `<span class="eyebrow">Confirm actuator commands</span><h2 id="start-modal-title">Start ${escapeHtml(preset.name)}?</h2><p class="muted">${escapeHtml(profile.name)} · calibrated ${formatDuration(schedule.calibratedDurationMs)} + ${formatDuration(schedule.totalCompensationMs)} top-up = ${formatDuration(schedule.totalDurationMs)} active pump time</p><ol class="step-list">${schedule.steps.map(step => `<li class="step-item"><span class="step-number">${step.index + 1}</span><span class="step-temp">${step.temperatureC} °C</span><span class="step-meta">${formatDuration(step.durationMs)}<br><span class="timing-breakdown">${formatDuration(step.baseDurationMs)} base + ${formatDuration(step.compensationMs)} top-up</span></span></li>`).join("")}</ol><p class="callout callout-warning">This adds ${formatDuration(schedule.totalCompensationMs)} of pump time across ${schedule.steps.length} steps. Excessive top-up can overfill the balloon. This will enable the heater and pump; keep the app open and your screen unlocked. The pump pauses during temperature transitions.</p>`;
+  render();
   byId("start-modal").hidden = false;
 }
 
 async function startRunner() {
-  const preset = selectedPreset();
-  const profile = activeProfile();
-  if (!state.runner || !state.connected || !hasFreshCompleteStatus() || !preset || !profile || state.calibrationSession?.active) {
-    throw new Error("The run is not ready. Reconnect with a fresh status and stop any active calibration first.");
+  const pending = state.pendingStart;
+  if (!state.runner || !state.connected || !hasFreshCompleteStatus() || !pending || state.calibrationSession?.active) {
+    throw new Error("The run is not ready. Reconnect with a fresh status, review the schedule, and stop any active calibration first.");
   }
   byId("start-modal").hidden = true;
+  state.pendingStart = null;
   state.error = null;
-  await state.runner.start(preset, profile.fullFillMs);
+  await state.runner.start(pending.preset, pending.fullFillMs, {
+    deflationCompensationMs: pending.deflationCompensationMs
+  });
 }
 
 async function refreshStatus() {
@@ -796,7 +855,9 @@ async function handleAction(button) {
   } else if (action === "request-start") {
     openStartModal();
   } else if (action === "cancel-start") {
+    state.pendingStart = null;
     byId("start-modal").hidden = true;
+    render();
   } else if (action === "confirm-start") {
     await startRunner();
   } else if (action === "stop-run") {
@@ -864,8 +925,12 @@ document.addEventListener("change", event => {
 });
 
 document.addEventListener("submit", event => {
-  if (event.target.id !== "calibration-form") return;
+  if (!["calibration-form", "timing-settings-form"].includes(event.target.id)) return;
   event.preventDefault();
+  if (event.target.id === "timing-settings-form") {
+    saveTimingSettings(event.target).catch(handleError);
+    return;
+  }
   const data = new FormData(event.target);
   const draft = {
     id: state.calibrationDraft?.id,
@@ -882,7 +947,9 @@ document.addEventListener("submit", event => {
 
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") {
+    state.pendingStart = null;
     byId("start-modal").hidden = true;
+    render();
   }
 });
 
@@ -909,15 +976,17 @@ setInterval(() => {
 
 async function initialize() {
   try {
-    const [catalog] = await Promise.all([
+    const [catalog, , settings] = await Promise.all([
       new GitPresetSource().list(),
       state.repository.load(),
+      state.settingsRepository.load(),
       state.diagnostics.load().catch(error => {
         state.diagnosticsError = error instanceof Error ? error.message : String(error);
       })
     ]);
     state.catalog = catalog.presets;
     state.selectedPresetId = state.catalog[0]?.id ?? null;
+    state.settings = settings;
     refreshCalibrationState();
     state.message = "Local workspace ready. Connect your Volcano when ready.";
   } catch (error) {
