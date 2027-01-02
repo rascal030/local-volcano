@@ -13,4 +13,5 @@
 ## 3. Verification and acceptance
 
 - [x] 3.1 Run `npm test`, `npm run check`, sync/idempotence and import resolution, `git diff --check`, and strict OpenSpec validation; inspect workflows and the staged diff.
-- [ ] 3.2 Merge through the standing PR flow, verify the automated `v0.2.1` annotated tag targets the main merge and live Pages serves the new manifest/module graph; record the loaded tag during supervised Mac/iPhone acceptance without treating tagging as physical validation.
+- [x] 3.2 Merge through the standing PR flow and verify the automated `v0.2.1` annotated tag targets the main merge and live Pages serves the new manifest/module graph.
+- [ ] 3.3 Record the loaded `v0.2.1` tag during supervised Mac/iPhone acceptance without treating tagging as physical validation.
