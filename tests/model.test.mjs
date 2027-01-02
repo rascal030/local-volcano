@@ -9,22 +9,25 @@ import {
 } from "../model.js";
 
 test("default workspace is valid", () => {
-  assert.deepEqual(validateWorkspace(createDefaultWorkspace()), []);
+  const workspace = createDefaultWorkspace();
+  assert.deepEqual(validateWorkspace(workspace), []);
+  assert.deepEqual(workspace.program.steps.map(step => step.temperatureC), [175, 178, 181, 184, 187]);
+  assert.deepEqual(workspace.program.steps.map(step => step.sharePercent), [20, 20, 20, 20, 20]);
 });
 
-test("rounded example shares display as 10, 10, and 15 seconds at 35 seconds", () => {
+test("rounded example shares display as five 6.6-second steps at 33 seconds", () => {
   const schedule = calculateSchedule(createDefaultWorkspace());
-  assert.deepEqual(schedule.steps.map(step => Math.round(step.durationMs / 1000)), [10, 10, 15]);
-  assert.deepEqual(schedule.steps.map(step => step.durationMs), [10000, 9999, 15001]);
-  assert.equal(schedule.totalDurationMs, 35000);
-  assert.equal(schedule.steps.at(-1).endMs, 35000);
+  assert.deepEqual(schedule.steps.map(step => Math.round(step.durationMs / 1000)), [7, 7, 7, 7, 7]);
+  assert.deepEqual(schedule.steps.map(step => step.durationMs), [6600, 6600, 6600, 6600, 6600]);
+  assert.equal(schedule.totalDurationMs, 33000);
+  assert.equal(schedule.steps.at(-1).endMs, 33000);
 });
 
 test("recalibration scales the same program without editing its shares", () => {
   const workspace = createDefaultWorkspace();
   workspace.calibration.fullFillMs = 50000;
   const schedule = calculateSchedule(workspace);
-  assert.deepEqual(schedule.steps.map(step => step.durationMs), [14285, 14285, 21430]);
+  assert.deepEqual(schedule.steps.map(step => step.durationMs), [10000, 10000, 10000, 10000, 10000]);
   assert.equal(schedule.steps.reduce((total, step) => total + step.durationMs, 0), 50000);
 });
 
@@ -43,7 +46,7 @@ test("cumulative rounding prevents duration drift", () => {
 
 test("shares must total exactly 100 percent", () => {
   const workspace = createDefaultWorkspace();
-  workspace.program.steps[0].sharePercent = 20;
+  workspace.program.steps[0].sharePercent = 21;
   assert.match(validateWorkspace(workspace).join(" "), /must total exactly 100\.00%/);
   assert.throws(() => calculateSchedule(workspace), /must total exactly 100\.00%/);
 });
