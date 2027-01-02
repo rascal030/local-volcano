@@ -1,18 +1,18 @@
-import { CalibrationSession } from "./calibration.js?v=0.3.1";
-import { CalibrationRepository } from "./calibration-store.js?v=0.3.1";
-import { BleDiagnostics } from "./ble-diagnostics.js?v=0.3.1";
-import { canPollIdleStatus, createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "./connection-health.js?v=0.3.1";
-import { VolcanoControl } from "./control.js?v=0.3.1";
-import { PresetRunner } from "./execution.js?v=0.3.1";
-import { GitPresetSource, calculatePresetSchedule } from "./presets.js?v=0.3.1";
-import { APP_VERSION } from "./version.js?v=0.3.1";
-import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js?v=0.3.1";
-import { SettingsRepository } from "./settings-store.js?v=0.3.1";
-import { DeviceRepository } from "./device-store.js?v=0.3.1";
-import { VolcanoReadonlyClient } from "./volcano-ble.js?v=0.3.1";
-import { assertNoFault } from "./temperature.js?v=0.3.1";
-import { createHaptics, isHapticSupported } from "./haptics.js?v=0.3.1";
-import { createFillProgress, renderBalloonSvg, renderStepTimeline, renderPresetTimelineBar } from "./fill-progress.js?v=0.3.1";
+import { CalibrationSession } from "./calibration.js?v=0.3.2";
+import { CalibrationRepository } from "./calibration-store.js?v=0.3.2";
+import { BleDiagnostics } from "./ble-diagnostics.js?v=0.3.2";
+import { canPollIdleStatus, createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "./connection-health.js?v=0.3.2";
+import { VolcanoControl } from "./control.js?v=0.3.2";
+import { PresetRunner } from "./execution.js?v=0.3.2";
+import { GitPresetSource, calculatePresetSchedule } from "./presets.js?v=0.3.2";
+import { APP_VERSION } from "./version.js?v=0.3.2";
+import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js?v=0.3.2";
+import { SettingsRepository } from "./settings-store.js?v=0.3.2";
+import { DeviceRepository } from "./device-store.js?v=0.3.2";
+import { VolcanoReadonlyClient } from "./volcano-ble.js?v=0.3.2";
+import { assertNoFault } from "./temperature.js?v=0.3.2";
+import { createHaptics, isHapticSupported } from "./haptics.js?v=0.3.2";
+import { createFillProgress, renderBalloonSvg, renderStepTimeline, renderPresetTimelineBar } from "./fill-progress.js?v=0.3.2";
 
 const byId = id => document.getElementById(id);
 const IDLE_STATUS_POLL_MS = 2000;
@@ -1036,8 +1036,8 @@ async function connect({ device: providedDevice = null, automatic = false } = {}
     await persistConnectionDefaults(client);
     if (automatic) state.autoConnectStatus = "connected";
     state.message = state.metadataError ?? (automatic
-      ? "Saved Volcano reconnected. No actuator commands were sent."
-      : "Connected. Calibrate, review a preset, or use Manual controls.");
+      ? "The Volcano remembers you! Nothing was turned on — it's just happy to see you."
+      : "Connected! Your Volcano is ready when you are.");
     return true;
   } catch (error) {
     state.diagnostics.record({
@@ -1077,20 +1077,20 @@ async function attemptAutoConnect() {
   if (!saved || document.hidden) return;
   if (typeof navigator.bluetooth?.getDevices !== "function") {
     state.autoConnectStatus = "unsupported";
-    state.message = "Automatic reconnect is not supported by this browser. Tap Connect to choose the Volcano manually.";
+    state.message = "This browser can't do auto-reconnect. Tap Connect and introduce yourself manually.";
     render();
     return;
   }
 
   state.autoConnectStatus = "checking";
-  state.message = "Looking for the saved Volcano…";
+  state.message = "Looking for your Volcano… it's probably hiding behind the toaster.";
   render();
   try {
     const devices = await navigator.bluetooth.getDevices();
     const device = devices.find(candidate => candidate.id === saved.deviceId);
     if (!device) {
       state.autoConnectStatus = "unavailable";
-      state.message = "The saved Volcano is not available for automatic reconnect. Tap Connect to choose it manually.";
+      state.message = "Your Volcano is playing hard to get. Tap Connect to find it manually.";
       state.diagnostics.record({ stage: "auto-connect", operation: "system", outcome: "unavailable" });
       render();
       await flushDiagnostics();
@@ -1103,7 +1103,7 @@ async function attemptAutoConnect() {
   } catch (error) {
     state.autoConnectStatus = "unavailable";
     state.error = null;
-    state.message = "Automatic reconnect is unavailable. Tap Connect to choose the Volcano manually.";
+    state.message = "Auto-reconnect ghosted us. Tap Connect to try manually.";
     state.diagnostics.record({
       stage: "auto-connect",
       operation: "system",
@@ -1125,7 +1125,7 @@ async function forgetSavedDevice() {
   state.confirmForgetDevice = false;
   state.metadataError = null;
   state.error = null;
-  state.message = "Saved Volcano metadata cleared. Automatic reconnect is disabled; this did not disconnect the current device.";
+  state.message = "We've forgotten your Volcano. It pretends not to know you now. Current connection unaffected.";
   render();
 }
 
@@ -1140,7 +1140,7 @@ async function disconnect() {
     detachConnection({ preserveLastConfirmed: false });
     if (client) await client.disconnect();
     dispatchHealth({ type: "reset" });
-    state.message = "Disconnected";
+    state.message = "Disconnected. The Volcano will miss you.";
   } catch (error) {
     state.error = error instanceof Error ? error.message : String(error);
   } finally {
@@ -1189,7 +1189,7 @@ async function savePendingCalibration() {
   state.calibrationSnapshot = null;
   state.calibrationDraft = null;
   state.error = null;
-  state.message = "Calibration saved only on this iPhone.";
+  state.message = "Calibration saved! It lives here now, rent-free.";
   render();
   showToast("Calibration saved locally");
 }
@@ -1216,7 +1216,7 @@ async function saveTimingSettings(form) {
   }
   state.settings = await state.settingsRepository.setDeflationCompensation(compensationMs);
   state.error = null;
-  state.message = "Timing setting saved only on this iPhone.";
+  state.message = "Timing setting saved! Your top-up preference is safe with us.";
   render();
   showToast("Timing setting saved locally");
 }
@@ -1664,7 +1664,7 @@ async function initialize() {
     state.selectedPresetId = state.catalog.find(preset => preset.id === settings.lastPresetId)?.id ?? state.catalog[0]?.id ?? null;
     state.savedDevice = savedDevice;
     refreshCalibrationState();
-    state.message = "Local workspace ready. Connect your Volcano when ready.";
+    state.message = "Workspace ready! Your Volcano is standing by, looking impressive.";
   } catch (error) {
     state.error = error.message;
     render();
