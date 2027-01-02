@@ -85,3 +85,18 @@ export function reduceConnectionHealth(state, event, { staleAfterMs = DEFAULT_ST
 export function isHealthyForStart(state) {
   return state.status === "healthy" && !state.tainted && Number.isFinite(state.lastFreshStatusAt);
 }
+
+export function canPollIdleStatus({
+  attemptId,
+  idlePollAttemptId,
+  connected,
+  connecting,
+  hasControl,
+  hidden,
+  health,
+  tainted,
+  sequenceActive,
+  manualCommandRunning
+}) {
+  return attemptId !== null && idlePollAttemptId !== attemptId && connected && !connecting && hasControl && !hidden && health === "healthy" && !tainted && !sequenceActive && !manualCommandRunning;
+}

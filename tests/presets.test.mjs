@@ -9,6 +9,7 @@ import {
   normalizePresetCatalog,
   validatePresetCatalog
 } from "../presets.js";
+import { APP_VERSION } from "../version.js";
 
 async function bootstrapCatalog() {
   return JSON.parse(await readFile(new URL("../presets.json", import.meta.url), "utf8"));
@@ -105,6 +106,7 @@ test("Git source downloads and validates the bootstrap catalog", async () => {
     }
   });
   assert.deepEqual(await source.list(), normalizePresetCatalog(catalog));
+  assert.equal(requests[0].url, `./presets.json?v=${APP_VERSION}`);
   assert.equal(requests[0].options.cache, "no-cache");
 });
 

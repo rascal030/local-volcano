@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2027-01-02
+goal: Keep healthy foreground connections fresh with serialized read-only
+  status polling and make calibration guidance match connection state.

@@ -1,0 +1,58 @@
+name: Release tag
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: main-release-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+      - run: npm run check
+      - name: Tag a changed semantic release
+        run: |
+          set -euo pipefail
+          current=$(node -p "require('./package.json').version")
+          previous=""
+          published=""
+          if git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            git show HEAD^1:package.json > /tmp/previous-package.json
+            previous=$(node -p "require('/tmp/previous-package.json').version")
+            published=$(git diff --name-only HEAD^1 HEAD | grep -E '^[^/]+\.(js|html|css)$|^presets\.json$|^package\.json$' || true)
+          fi
+          if [ "$current" = "$previous" ]; then
+            if [ -n "$published" ]; then
+              echo "::error::Published app files changed on main without a semantic version bump."
+              exit 1
+            fi
+            echo "No published app release changed; no tag needed."
+            exit 0
+          fi
+          if [[ ! "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release version must be MAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          tag="v$current"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null || git ls-remote --exit-code --tags origin "$tag" >/dev/null 2>&1; then
+            echo "::error::$tag already exists; release tags cannot be reused."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" "$GITHUB_SHA" -m "Release $tag"
+          git push origin "$tag"

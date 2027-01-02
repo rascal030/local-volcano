@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "../connection-health.js";
+import { canPollIdleStatus, createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "../connection-health.js";
 
 test("connection becomes healthy only after a fresh status on the current attempt", () => {
   let state = createConnectionHealth();
@@ -62,4 +62,34 @@ test("disconnect is terminal for the current generation", () => {
   assert.equal(reduceConnectionHealth(state, { type: "transport-activity", attemptId: 1, timestamp: 1100 }), state);
   assert.equal(reduceConnectionHealth(state, { type: "fresh-status", attemptId: 1, timestamp: 1100 }), state);
   assert.equal(reduceConnectionHealth(state, { type: "connect-success", attemptId: 1, timestamp: 1100 }), state);
+});
+
+test("idle polling requires a visible healthy idle generation without an in-flight poll", () => {
+  const eligible = {
+    attemptId: 1,
+    idlePollAttemptId: null,
+    connected: true,
+    connecting: false,
+    hasControl: true,
+    hidden: false,
+    health: "healthy",
+    tainted: false,
+    sequenceActive: false,
+    manualCommandRunning: false
+  };
+  assert.equal(canPollIdleStatus(eligible), true);
+  for (const override of [
+    { attemptId: null },
+    { idlePollAttemptId: 1 },
+    { connected: false },
+    { connecting: true },
+    { hasControl: false },
+    { hidden: true },
+    { health: "uncertain" },
+    { tainted: true },
+    { sequenceActive: true },
+    { manualCommandRunning: true }
+  ]) {
+    assert.equal(canPollIdleStatus({ ...eligible, ...override }), false, JSON.stringify(override));
+  }
 });

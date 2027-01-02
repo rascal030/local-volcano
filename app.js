@@ -1,18 +1,19 @@
-import { CalibrationSession } from "./calibration.js";
-import { CalibrationRepository } from "./calibration-store.js";
-import { BleDiagnostics } from "./ble-diagnostics.js";
-import { createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "./connection-health.js";
-import { VolcanoControl } from "./control.js";
-import { PresetRunner } from "./execution.js";
-import { GitPresetSource, calculatePresetSchedule } from "./presets.js";
-import { APP_VERSION } from "./version.js";
-import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js";
-import { SettingsRepository } from "./settings-store.js";
-import { DeviceRepository } from "./device-store.js";
-import { VolcanoReadonlyClient } from "./volcano-ble.js";
-import { assertNoFault } from "./temperature.js";
+import { CalibrationSession } from "./calibration.js?v=0.2.1";
+import { CalibrationRepository } from "./calibration-store.js?v=0.2.1";
+import { BleDiagnostics } from "./ble-diagnostics.js?v=0.2.1";
+import { canPollIdleStatus, createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "./connection-health.js?v=0.2.1";
+import { VolcanoControl } from "./control.js?v=0.2.1";
+import { PresetRunner } from "./execution.js?v=0.2.1";
+import { GitPresetSource, calculatePresetSchedule } from "./presets.js?v=0.2.1";
+import { APP_VERSION } from "./version.js?v=0.2.1";
+import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js?v=0.2.1";
+import { SettingsRepository } from "./settings-store.js?v=0.2.1";
+import { DeviceRepository } from "./device-store.js?v=0.2.1";
+import { VolcanoReadonlyClient } from "./volcano-ble.js?v=0.2.1";
+import { assertNoFault } from "./temperature.js?v=0.2.1";
 
 const byId = id => document.getElementById(id);
+const IDLE_STATUS_POLL_MS = 2000;
 const state = {
   view: "run",
   catalog: [],
@@ -43,6 +44,7 @@ const state = {
   connecting: false,
   connectionAttemptCounter: 0,
   activeAttemptId: null,
+  idlePollAttemptId: null,
   connectionHealth: createConnectionHealth(),
   lastConfirmedSession: null,
   diagnostics: null,
@@ -397,6 +399,11 @@ function renderCalibrationSession(snapshot) {
 function renderCalibrateView() {
   const snapshot = state.calibrationSession?.snapshot() ?? state.calibrationSnapshot;
   const draft = state.calibrationDraft;
+  const guidance = !state.connected
+    ? "Connect the Volcano first. After connection, the app will heat to the reference temperature, wait for your fill command, then wait for “Balloon full”."
+    : !hasFreshCompleteStatus()
+      ? "Refresh status or reconnect before calibrating. Once ready, the app will heat to the reference temperature, wait for your fill command, then wait for “Balloon full”."
+      : "The app will heat to the reference temperature, wait for your fill command, then wait for “Balloon full”.";
   return `<div class="section-heading"><div><span class="eyebrow">On-device only</span><h2>Balloon calibration</h2><p>Profiles save automatically in this browser. Recalibrate whenever the balloon changes.</p></div><span class="badge">IndexedDB</span></div>
     ${state.pendingCalibration ? `<section class="card"><h2>Calibration measured</h2><p class="muted">The device stopped, but the local save needs attention.</p><p class="callout callout-warning">Measured active fill: ${formatDuration(state.pendingCalibration.fullFillMs)}</p><div class="button-row"><button class="button button-primary" data-action="save-pending-calibration" type="button">Save on this iPhone</button></div></section>` : ""}
     ${snapshot && (snapshot.active || ["ready", "stopping", "unknown", "aborted"].includes(snapshot.state)) ? renderCalibrationSession(snapshot) : ""}
@@ -415,7 +422,7 @@ function renderCalibrateView() {
         <div class="field-full"><button class="button button-primary" type="submit" ${calibrationStartReady() ? "" : "disabled"}>Heat for calibration</button></div>
       </form>
       ${activeActuators(state.live.status) && !sequenceWorkflowActive() ? `<p class="callout callout-warning">Stop the manually controlled heater and pump before calibrating.</p>` : ""}
-      <p class="callout">Connect the Volcano first. The app will heat to the reference temperature, wait for your fill command, then wait for “Balloon full”.</p>
+      <p class="callout">${escapeHtml(guidance)}</p>
     </section>` : ""}`;
 }
 
@@ -680,6 +687,7 @@ function detachConnection({ preserveLastConfirmed = false } = {}) {
   closeActionModal();
   state.manualCommandRunning = false;
   state.activeAttemptId = null;
+  state.idlePollAttemptId = null;
   if (!preserveLastConfirmed) {
     runner?.reset();
     calibration?.reset();
@@ -1124,6 +1132,42 @@ async function startRunner() {
   });
 }
 
+async function pollIdleStatus() {
+  const attemptId = state.activeAttemptId;
+  if (!canPollIdleStatus({
+    attemptId,
+    idlePollAttemptId: state.idlePollAttemptId,
+    connected: state.connected,
+    connecting: state.connecting,
+    hasControl: Boolean(state.control),
+    hidden: document.hidden,
+    health: state.connectionHealth.status,
+    tainted: state.connectionHealth.tainted,
+    sequenceActive: sequenceWorkflowActive(),
+    manualCommandRunning: state.manualCommandRunning
+  })) return;
+  const previousComplete = state.live.status?.complete === true;
+  const previousActive = activeActuators(state.live.status);
+  const previousHealth = state.connectionHealth.status;
+  state.idlePollAttemptId = attemptId;
+  try {
+    const status = await state.control.readStatus();
+    if (attemptId !== state.activeAttemptId || !status.complete) return;
+    state.live.status = status;
+    state.live.currentTemperature = status.currentTemperature;
+    state.live.targetTemperature = status.targetTemperature;
+    dispatchHealth({ type: "fresh-status", attemptId, timestamp: Date.now() });
+    if (!previousComplete || previousActive !== activeActuators(status) || previousHealth !== state.connectionHealth.status) {
+      render();
+    } else {
+      updateLiveRegions();
+    }
+    await flushDiagnostics();
+  } finally {
+    if (state.idlePollAttemptId === attemptId) state.idlePollAttemptId = null;
+  }
+}
+
 async function refreshStatus() {
   const attemptId = state.activeAttemptId;
   if (!state.control || attemptId === null) {
@@ -1344,6 +1388,9 @@ document.addEventListener("visibilitychange", () => {
   if (hidden && !runnerOwnsActuators && !calibrationOwnsActuators && (activeActuators(state.live.status) || state.manualCommandRunning)) {
     stopActiveSessions().then(() => render()).catch(handleError);
   }
+  if (!hidden && state.connected && state.control && !state.connecting && !sequenceWorkflowActive() && !state.manualCommandRunning) {
+    refreshStatus().catch(handleError);
+  }
   flushDiagnostics();
 });
 
@@ -1354,6 +1401,8 @@ setInterval(() => {
   }
   updateLiveRegions();
 }, 250);
+
+setInterval(() => pollIdleStatus().catch(handleError), IDLE_STATUS_POLL_MS);
 
 async function initialize() {
   try {

@@ -1,6 +1,6 @@
-import { decodePrjstat1, decodePrjstat2, decodeTemperature } from "./ble-codec.js";
-import { BleOperationQueue } from "./ble-queue.js";
-import { VOLCANO_UUIDS } from "./volcano-ble.js";
+import { decodePrjstat1, decodePrjstat2, decodeTemperature } from "./ble-codec.js?v=0.2.1";
+import { BleOperationQueue } from "./ble-queue.js?v=0.2.1";
+import { VOLCANO_UUIDS } from "./volcano-ble.js?v=0.2.1";
 
 export function encodeTargetTemperature(temperatureC) {
   if (typeof temperatureC !== "number" || !Number.isFinite(temperatureC) || temperatureC < 40 || temperatureC > 230) {

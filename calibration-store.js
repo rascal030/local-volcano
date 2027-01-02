@@ -1,4 +1,4 @@
-import { LOCAL_KEYS, readLocalValue, writeLocalValue } from "./store.js";
+import { LOCAL_KEYS, readLocalValue, writeLocalValue } from "./store.js?v=0.2.1";
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
