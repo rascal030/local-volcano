@@ -1,4 +1,5 @@
 import { LOCAL_KEYS, readLocalValue, writeLocalValue } from "./store.js";
+import { APP_VERSION } from "./version.js";
 
 const TEXT_FIELDS = ["stage", "operation", "outcome", "visibility", "errorName"];
 const DURATION_FIELDS = ["queueWaitMs", "executionMs"];
@@ -120,6 +121,7 @@ export class BleDiagnostics {
   createReport() {
     return JSON.stringify({
       schemaVersion: 1,
+      appVersion: APP_VERSION,
       exportedAt: this.now().toISOString(),
       events: this.snapshot()
     }, null, 2);

@@ -582,6 +582,7 @@ button {
 
 .footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
@@ -589,6 +590,12 @@ button {
   color: var(--muted);
   font-size: 0.72rem;
   text-align: center;
+}
+
+.app-version {
+  color: var(--accent);
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .modal-backdrop {

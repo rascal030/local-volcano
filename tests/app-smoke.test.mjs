@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { APP_VERSION } from "../version.js";
 
 function element(id = "") {
   return {
@@ -18,7 +19,7 @@ function element(id = "") {
 function createDom() {
   const ids = [
     "connection-pill", "connection-label", "connect-button", "global-stop-button",
-    "global-message", "main-content", "toast", "start-modal", "start-modal-content"
+    "global-message", "main-content", "toast", "start-modal", "start-modal-content", "app-version"
   ];
   const elements = new Map(ids.map(id => [id, element(id)]));
   const navButtons = ["run", "presets", "calibrate", "device"].map(view => {
@@ -115,6 +116,7 @@ test("app views copy diagnostics directly and show manual fallback only after cl
   await flush();
   assert.match(dom.elements.get("main-content").innerHTML, /Ready when you are/);
   assert.match(dom.elements.get("main-content").innerHTML, /Program 1/);
+  assert.equal(dom.elements.get("app-version").textContent, `App v${APP_VERSION}`);
 
   for (const [view, expected] of [["presets", "Preset library"], ["calibrate", "Balloon calibration"], ["device", "Device &amp; privacy"], ["run", "Ready when you are"]]) {
     dom.handlers.click({ target: { closest: () => ({ dataset: { action: "navigate", view } }) } });
@@ -126,10 +128,14 @@ test("app views copy diagnostics directly and show manual fallback only after cl
   await flush();
   assert.match(dom.elements.get("main-content").innerHTML, /Connection health/);
   assert.match(dom.elements.get("main-content").innerHTML, /BLE diagnostics/);
+  assert.equal(dom.elements.get("main-content").innerHTML.includes(`<dt>App version</dt><dd>v${APP_VERSION}</dd>`), true);
+  assert.match(dom.elements.get("main-content").innerHTML, /<dt>Firmware<\/dt>/);
+  assert.match(dom.elements.get("main-content").innerHTML, /<dt>BLE firmware<\/dt>/);
 
   dom.handlers.click({ target: { closest: () => ({ dataset: { action: "copy-diagnostics" } }) } });
   await flush();
   assert.match(copiedReport, /schemaVersion/);
+  assert.equal(JSON.parse(copiedReport).appVersion, APP_VERSION);
   assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /diagnostic-report/);
   assert.match(dom.elements.get("global-message").textContent, /copied to the clipboard/);
 
