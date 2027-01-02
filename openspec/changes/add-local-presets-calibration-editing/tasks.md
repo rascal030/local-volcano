@@ -21,5 +21,5 @@
 
 ## 4. Release and physical acceptance
 
-- [ ] 4.1 Bump 0.3.3 to 0.4.0 with `npm version --no-git-tag-version minor`, synchronize versioned URLs, open a ready PR, watch CI, merge, and verify the automated annotated tag and Pages assets.
+- [x] 4.1 Bump 0.3.3 to 0.4.0 with `npm version --no-git-tag-version minor`, synchronize versioned URLs, open a ready PR, watch CI, merge, and verify the automated annotated tag and Pages assets.
 - [ ] 4.2 Supervised Mac and iPhone/Bluefy acceptance: import bootstrap, create/rename/edit/delete and reload local presets, edit every calibration field and verify previews, test Git/local storage failures where safely reproducible, confirm editors lock during workflows, and verify no heater/pump/target command results from editing. Record observations locally; do not mark complete from mocks.
