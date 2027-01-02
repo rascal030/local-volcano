@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2027-01-02
+goal: Prevent the eight-discovery control initialization batch from exceeding
+  the per-operation BLE timeout on slow iPhone/Bluefy connections.

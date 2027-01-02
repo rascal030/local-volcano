@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { VolcanoControl } from "../control.js";
 import {
   VOLCANO_UUIDS,
   VolcanoReadonlyClient,
@@ -73,6 +74,8 @@ function createFakeDevice({ failRead = null } = {}) {
   const listeners = new Map();
   const gattListeners = new Set();
   const notifications = new Set();
+  const discoveries = [];
+  const events = [];
   const operation = async callback => {
     active += 1;
     maximumActive = Math.max(maximumActive, active);
@@ -95,7 +98,10 @@ function createFakeDevice({ failRead = null } = {}) {
   };
   const characteristic = characteristicUuid => ({
     readValue: () => operation(() => valueFor(characteristicUuid)),
-    startNotifications: () => operation(() => { notifications.add(characteristicUuid); }),
+    startNotifications: () => operation(() => {
+      notifications.add(characteristicUuid);
+      events.push(`notify:${characteristicUuid}`);
+    }),
     addEventListener: (name, listener) => {
       if (!listeners.has(characteristicUuid)) listeners.set(characteristicUuid, new Set());
       listeners.get(characteristicUuid).add(listener);
@@ -107,7 +113,13 @@ function createFakeDevice({ failRead = null } = {}) {
     if (!characteristics.has(characteristicUuid)) characteristics.set(characteristicUuid, characteristic(characteristicUuid));
     return characteristics.get(characteristicUuid);
   };
-  const service = { getCharacteristic: characteristicUuid => operation(() => characteristicFor(characteristicUuid)) };
+  const service = {
+    getCharacteristic: characteristicUuid => operation(() => {
+      discoveries.push(characteristicUuid);
+      events.push(`discover:${characteristicUuid}`);
+      return characteristicFor(characteristicUuid);
+    })
+  };
   const server = { getPrimaryService: () => operation(() => service) };
   const gatt = {
     connected: false,
@@ -130,6 +142,8 @@ function createFakeDevice({ failRead = null } = {}) {
     device,
     characteristics,
     notifications,
+    discoveries,
+    events,
     getMaxActive: () => maximumActive,
     emit: (characteristicUuid, value) => {
       for (const listener of listeners.get(characteristicUuid) ?? []) listener({ target: { value } });
@@ -154,7 +168,7 @@ function installNavigator(t, device) {
   });
 }
 
-test("client setup is serialized and shares its queue with control", async t => {
+test("client setup is serialized and shares its queue and discoveries with control", async t => {
   const fake = createFakeDevice();
   installNavigator(t, fake.device);
   let identity = null;
@@ -164,14 +178,37 @@ test("client setup is serialized and shares its queue with control", async t => 
   assert.equal(identity.serialNumber, "SERIAL123");
   assert.equal(fake.getMaxActive(), 1);
   assert.equal(fake.notifications.size, 4);
+  const required = [
+    VOLCANO_UUIDS.currentTemperature,
+    VOLCANO_UUIDS.targetTemperature,
+    VOLCANO_UUIDS.prjstat1,
+    VOLCANO_UUIDS.prjstat2,
+    VOLCANO_UUIDS.heaterOn,
+    VOLCANO_UUIDS.heaterOff,
+    VOLCANO_UUIDS.pumpOn,
+    VOLCANO_UUIDS.pumpOff
+  ];
+  const firstNotification = fake.events.findIndex(event => event.startsWith("notify:"));
+  for (const characteristicUuid of required) {
+    assert.equal(fake.discoveries.filter(uuid => uuid === characteristicUuid).length, 1);
+    assert.equal(fake.events.indexOf(`discover:${characteristicUuid}`) < firstNotification, true);
+  }
   const context = client.getControlServices();
   assert.equal(context.queue, client.queue);
   assert.equal(context.generation, 42);
   assert.equal(context.generation, client.generation);
+  assert.equal(Object.keys(context.characteristics).length, 8);
+  const discoveryCount = fake.discoveries.length;
+  const control = new VolcanoControl(context);
+  const status = await control.readStatus();
+  assert.equal(status.complete, true);
+  assert.equal(fake.discoveries.length, discoveryCount);
+  assert.equal(fake.getMaxActive(), 1);
   const queue = client.queue;
   await client.disconnect();
   assert.equal(queue.state, "invalidated");
   assert.equal(client.connected, false);
+  assert.equal(client.characteristics, null);
 });
 
 test("unexpected disconnect invalidates old callbacks and cannot disconnect a new generation", async t => {
