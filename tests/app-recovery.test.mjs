@@ -970,7 +970,7 @@ test("routine notifications do not flicker readiness but active actuators still 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(dom.elements.get("global-stop-button").hidden, false);
   clickAction(dom, "navigate", { view: "run" });
-  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Ready when you are"), "Run view with notified heater");
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Fill your balloon"), "Run view with notified heater");
   assert.match(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
   await openManual(dom);
   assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /data-action="manual-heater-off"[^>]*disabled/);
@@ -979,7 +979,7 @@ test("routine notifications do not flicker readiness but active actuators still 
   await idleTimer.callback();
   assert.equal(dom.elements.get("global-stop-button").hidden, true);
   clickAction(dom, "navigate", { view: "run" });
-  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Ready when you are"), "Run view after complete off status");
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Fill your balloon"), "Run view after complete off status");
   assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
 
   fake.emit(VOLCANO_UUIDS.prjstat2, uint16(0x0040));
