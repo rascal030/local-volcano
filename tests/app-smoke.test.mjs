@@ -213,7 +213,7 @@ test("app views preserve timing settings, diagnostic copying, and version inform
   assert.match(dom.elements.get("main-content").innerHTML, /6.6 s base \+ 0.8 s top-up/);
   assert.match(dom.elements.get("main-content").innerHTML, /7.4 s/);
   assert.match(dom.elements.get("main-content").innerHTML, /37 s/);
-  assert.deepEqual(requests, ["./presets.json"]);
+  assert.deepEqual(requests, [`./presets.json?v=${APP_VERSION}`]);
 
   dom.handlers.submit({
     target: { id: "timing-settings-form", values: { deflationCompensationSeconds: "10.001" } },
@@ -222,5 +222,5 @@ test("app views preserve timing settings, diagnostic copying, and version inform
   await flush();
   assert.deepEqual(indexedDb.values.get("settings"), { deflationCompensationMs: 800, lastPresetId: null });
   assert.match(dom.elements.get("global-message").textContent, /whole-millisecond increments/);
-  assert.deepEqual(requests, ["./presets.json"]);
+  assert.deepEqual(requests, [`./presets.json?v=${APP_VERSION}`]);
 });

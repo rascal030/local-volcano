@@ -11,8 +11,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Require a version bump for published changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          current=$(node -p "require('./package.json').version")
+          git show "$BASE_SHA:package.json" > /tmp/base-package.json
+          base=$(node -p "require('/tmp/base-package.json').version")
+          if [ "$current" = "$base" ]; then
+            if git diff --name-only "$BASE_SHA" HEAD | grep -E '^[^/]+\.(js|html|css)$|^presets\.json$|^package\.json$' | grep -q .; then
+              echo "::error::Published app files changed without a semantic version bump. Run npm version --no-git-tag-version patch|minor|major and npm run version:sync."
+              exit 1
+            fi
+          fi
       - run: npm test
       - run: npm run check

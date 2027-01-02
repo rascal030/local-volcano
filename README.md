@@ -6,7 +6,7 @@ A local-first, static Web Bluetooth app for the Storz & Bickel Volcano Hybrid. T
 
 - Responsive Run, Presets, Calibrate, Manual, and Device views.
 - Reviewed Manual target/heater-on/pump-on commands, immediate explicit off actions, confirmed status, workflow mutual exclusion, and background Stop attempts.
-- Visible semantic app version in the footer and Device view, included in diagnostic reports and synchronized with `package.json`.
+- Visible semantic app version in the footer and Device view, included in diagnostic reports, synchronized with `package.json`, versioned static URLs, and matching annotated main-branch tags.
 - Feature-detected automatic reconnect for a previously granted Volcano, with manual fallback and no automatic actuator commands.
 - Local last-device metadata plus last preset and active calibration-profile restoration.
 - Up to five public bootstrap presets with stable IDs, names, temperature steps, and share-of-fill timing.
@@ -19,6 +19,7 @@ A local-first, static Web Bluetooth app for the Storz & Bickel Volcano Hybrid. T
 - Connection-scoped discovery of all required characteristics before notifications, shared with control instead of being repeated during initialization.
 - Queued-timeout cancellation, in-flight timeout invalidation, and late-result suppression so cancelled routine writes cannot execute later.
 - Explicit connection health and freshness indicators, last-confirmed stale session context, and generation-checked callbacks.
+- Serialized two-second read-only idle status keepalive while healthy and foregrounded, plus read-only foreground recovery; the 10-second stale safeguard remains unchanged.
 - Explicit reconnect and Stop recovery, with no automatic reconnection, actuator retry, or sequence resumption.
 - Bounded, sanitized BLE diagnostics stored locally with user-gesture clipboard copy, failure-only manual fallback, and confirmed clearing.
 - Explicit preset Start and Manual on/target confirmation, immediate explicit Manual off actions, persistent Stop, fault checks, and background abort.
@@ -48,6 +49,12 @@ The **Manual** tab shows current/target temperature and requested/enabled actuat
 Manual controls are disabled during active, stopping, unknown, or reviewed preset/calibration workflows and while another Manual command is running. Preset and calibration starts are likewise blocked while a Manual heater or pump is active or a Manual command/review is pending. Confirmation revalidates these conditions. Cancel, Escape, disconnect, and backgrounding clear an unconfirmed Manual review.
 
 The global Stop remains available. Hiding the page attempts pump-off then heater-off for Manual actuators, including a command still awaiting confirmation, unless a preset/calibration session already owns the stop. Manual actuators never restart automatically when the page returns. Background Bluetooth delivery is not guaranteed, so physical verification is always required.
+
+## Idle connection freshness
+
+A healthy, visible, idle connection reads complete status every two seconds through the existing serialized BLE queue. Successful reads renew freshness without changing the workflow message or sending actuator commands. Polls do not overlap and stop while the page is hidden, during preset/calibration/Manual activity, or after uncertainty. Returning to the foreground requests a read-only recovery status refresh; simple staleness can clear, timeout taint still requires reconnect, and nothing resumes automatically.
+
+The existing 10-second stale detector and all BLE command timeouts are unchanged. If reads stop or fail, controls still disable and guided recovery remains available. Calibrate guidance now distinguishes disconnected, connected-but-stale, and ready states instead of always saying to connect.
 
 ## Execution model
 
@@ -85,8 +92,10 @@ Calibration time remains an estimate of balloon volume, not a direct volume meas
 
 ## Project layout
 
+- `AGENTS.md` — repository architecture, safety, verification, and semantic-release rules.
 - `app.js`, `index.html`, `styles.css` — responsive interface and view state.
-- `version.js` — runtime semantic app version, checked against `package.json` and included in diagnostic reports.
+- `version.js`, `scripts/sync-version.mjs` — runtime semantic version and synchronized production module/asset/preset URLs, checked against `package.json`.
+- `.github/workflows/` — pull-request verification/version-bump enforcement and annotated main-release tagging.
 - `settings.js`, `settings-store.js` — validated local timing/last-preset settings and IndexedDB persistence.
 - `device-store.js` — validated last-Volcano metadata, local persistence, and confirmed clearing.
 - `volcano-ble.js`, `ble-codec.js` — granular discovery, connection-scoped characteristic reuse, read-only transport, notifications, and decoding.
@@ -107,7 +116,22 @@ npm test
 npm run check
 ```
 
-The suite covers app/package version consistency, granted-device reconnect and manual fallbacks, restored defaults, metadata persistence/redaction/Forget, zero automatic actuator writes, preset privacy validation, schedule rounding, local compensation persistence, exact top-up boundaries, reviewed-value execution and timing locks, calibration persistence and migration, active-fill clocks, BLE discovery options, per-discovery initialization timeouts, connection-scoped discovery reuse without duplicates, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction, retention, direct clipboard copy and failure fallback, Stop recovery, background aborts, Manual review/confirmed writes/immediate off/workflow exclusion/review cleanup/background Stop, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
+The suite covers app/package version consistency, granted-device reconnect and manual fallbacks, restored defaults, metadata persistence/redaction/Forget, zero automatic actuator writes, preset privacy validation, schedule rounding, local compensation persistence, exact top-up boundaries, reviewed-value execution and timing locks, calibration persistence and migration, active-fill clocks, BLE discovery options, per-discovery initialization timeouts, connection-scoped discovery reuse without duplicates, one-in-flight GATT serialization, cancelled-write regression tests, late-result suppression, complete status snapshots, connection-health transitions, diagnostic redaction, retention, direct clipboard copy and failure fallback, Stop recovery, background aborts, Manual review/confirmed writes/immediate off/workflow exclusion/review cleanup/background Stop, idle keepalive/stale fallback/foreground recovery, release-manifest and static-URL consistency, and mocked app connect/disconnect/reconnect flows. These are automated checks, not physical Bluefy or actuator validation.
+
+## Semantic releases and version tags
+
+Releases use `vMAJOR.MINOR.PATCH` only—never commit hashes as version identifiers. Patch is for backward-compatible fixes, minor for backward-compatible features, and major for breaking changes. The current published baseline was tagged `v0.2.0`; this fix is `v0.2.1`.
+
+Every PR changing root production JS/HTML/CSS, `presets.json`, or `package.json` must include a version bump. Create it and synchronize all release references with:
+
+```sh
+npm version --no-git-tag-version patch
+npm run version:sync
+```
+
+Use `minor` or `major` instead of `patch` when appropriate. The sync command updates `version.js`, every root production module query, the HTML script/stylesheet URLs, and the preset URL. Tests require exact `package.json`/`version.js` equality and current `?v=MAJOR.MINOR.PATCH` references. CI rejects published-file changes without a bump; documentation, OpenSpec, tests, scripts, and workflow-only changes do not need a release.
+
+After merge, the main release workflow reruns checks and creates an annotated `vMAJOR.MINOR.PATCH` tag at the exact main merge commit when the version changed. Existing tags are rejected and must never be moved or reused. Unpublished-only main updates create no tag. See [AGENTS.md](AGENTS.md) for the binding repository rules.
 
 ## OpenSpec backlog
 
@@ -120,6 +144,8 @@ Active changes and backlog:
 5. [App version information](openspec/changes/add-app-version-information/proposal.md) — visible semantic website version, package consistency, and [diagnostic version identification](openspec/changes/add-app-version-information/tasks.md).
 6. [Automatic reconnect](openspec/changes/add-auto-reconnect/proposal.md) — granted-device reuse, local metadata, restored defaults, manual fallback, and [acceptance tasks](openspec/changes/add-auto-reconnect/tasks.md).
 7. [Manual controls](openspec/changes/add-manual-controls/proposal.md) — reviewed direct commands, immediate off, mutual exclusion, persistent/background Stop, and [implementation and physical acceptance tasks](openspec/changes/add-manual-controls/tasks.md).
+8. [Idle status keepalive](openspec/changes/fix-idle-status-keepalive/proposal.md) — serialized foreground freshness, read-only recovery, accurate Calibrate guidance, and [acceptance tasks](openspec/changes/fix-idle-status-keepalive/tasks.md).
+9. [Semantic release tags](openspec/changes/add-semver-release-tags/proposal.md) — enforced version bumps, cache-identifying static URLs, automated annotated main tags, and [release verification](openspec/changes/add-semver-release-tags/tasks.md).
 
 Review each change’s tasks for current progress. Animation and estimates remain misleading when device state is uncertain; physical acceptance is separately tracked and is never inferred from mocked tests.
 
@@ -140,6 +166,8 @@ python3 -m http.server 8000
 Then open `http://localhost:8000` in a Web Bluetooth-capable desktop browser. For iPhone testing, serve the same static files from an HTTPS location you trust and open that URL in Bluefy.
 
 On iOS, discovery intentionally mirrors the official S&B app: short `S&B` name filtering, `acceptAllDevices: false`, and no `optionalServices` declaration. Desktop browsers retain name/service filters and optional-service declarations.
+
+GitHub Pages can cache an unversioned entry page for up to 10 minutes. Release module, asset, and preset URLs carry the semantic version so a new entry point does not reuse older modules. After publishing, check the footer/Device version against the latest `vX.Y.Z` tag and reload after the cache window if an older entry page remains open.
 
 ## Supervised on-device acceptance
 
@@ -180,7 +208,8 @@ On iOS, discovery intentionally mirrors the official S&B app: short `S&B` name f
 
 - Compare Mac and iPhone/Bluefy using the same preset, balloon, and foreground conditions; record exact errors and operation timings.
 - Verify setup completes without the former aggregate `initialize` timeout. Normal client setup records characteristic-specific `discovery.*` stages; if the failure persists, export a fresh sanitized report rather than assuming the issue is fixed.
-- Confirm the footer, Device view, and exported report show the same `appVersion`. Separately record iOS, Bluefy, and Volcano firmware versions plus other clients, distance, Auto-Lock, and visibility transitions. Do not commit those device-specific records to Git.
+- Leave a healthy idle connection in the foreground beyond 10 seconds and verify periodic `status.read` events keep Review & start available. Background and foreground the app, then verify a read-only refresh and no actuator activity. Separately reproduce a real stale/failure condition and verify controls disable and guided recovery remains available.
+- Confirm the footer, Device view, and exported report show the same `appVersion` and that it maps to the latest annotated `vX.Y.Z` main tag. Separately record iOS, Bluefy, and Volcano firmware versions plus other clients, distance, Auto-Lock, and visibility transitions. Do not commit those device-specific records to Git.
 - In Device → BLE diagnostics, tap **Copy report** and verify the sanitized JSON reaches the system clipboard without a report textarea appearing. If clipboard access is denied, verify the manual fallback appears. Confirm clearing removes only diagnostic events and any fallback, not calibration or presets.
 - Verify that notification-only values are labeled non-complete and that Start is disabled while status is stale or uncertain.
 - After a safely reproduced timeout or disconnect, confirm that no routine sequence resumes and that Stop or guided recovery remains available.

@@ -93,9 +93,10 @@ function uint16(value) {
   return buffer;
 }
 
-function createFakeDevice() {
+function createFakeDevice({ operationMs = 1 } = {}) {
   const state = { prjstat1: 0, current: 1800, target: 1800 };
   const writes = [];
+  const reads = [];
   const listeners = new Map();
   const gattListeners = new Set();
   let active = 0;
@@ -103,7 +104,7 @@ function createFakeDevice() {
   const operation = async callback => {
     active += 1;
     maximumActive = Math.max(maximumActive, active);
-    await new Promise(resolve => setTimeout(resolve, 1));
+    await new Promise(resolve => setTimeout(resolve, operationMs));
     try {
       return await callback();
     } finally {
@@ -125,7 +126,10 @@ function createFakeDevice() {
   const characteristicFor = characteristicUuid => {
     if (!characteristics.has(characteristicUuid)) {
       characteristics.set(characteristicUuid, {
-        readValue: () => operation(() => valueFor(characteristicUuid)),
+        readValue: () => operation(() => {
+          reads.push(characteristicUuid);
+          return valueFor(characteristicUuid);
+        }),
         writeValue: value => operation(() => {
           writes.push(characteristicUuid);
           if (characteristicUuid === VOLCANO_UUIDS.heaterOn) state.prjstat1 |= 0x0001;
@@ -169,6 +173,7 @@ function createFakeDevice() {
     device,
     state,
     writes,
+    reads,
     getMaxActive: () => maximumActive,
     emit: (characteristicUuid, value) => {
       for (const listener of listeners.get(characteristicUuid) ?? []) listener({ target: { value } });
@@ -211,7 +216,7 @@ function savedStorage() {
   };
 }
 
-async function loadFreshApp(t, { dom, indexedDb, device, getDevices = null, requestDevice = null, onCopy = null, query, hidden = false }) {
+async function loadFreshApp(t, { dom, indexedDb, device, getDevices = null, requestDevice = null, onCopy = null, query, hidden = false, setIntervalFn = null }) {
   const names = ["document", "indexedDB", "setInterval", "fetch", "navigator"];
   const descriptors = new Map(names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
   t.after(() => {
@@ -223,7 +228,7 @@ async function loadFreshApp(t, { dom, indexedDb, device, getDevices = null, requ
   globalThis.document = dom.document;
   dom.document.hidden = hidden;
   globalThis.indexedDB = indexedDb;
-  globalThis.setInterval = () => 0;
+  globalThis.setInterval = setIntervalFn ?? (() => 0);
   Object.defineProperty(globalThis, "navigator", {
     configurable: true,
     value: {
@@ -803,4 +808,114 @@ test("Manual review cancel, Escape, and disconnect clean up without writes", asy
   clickAction(dom, "confirm-manual");
   await waitFor(() => dom.elements.get("global-message").textContent.includes("Manual review is no longer active"), "stale Manual confirmation rejected");
   assert.deepEqual(fake.writes, []);
+});
+
+test("idle keepalive prevents stale controls and foreground recovery remains read-only", async t => {
+  const intervals = [];
+  const originalDateNow = Date.now;
+  let now = originalDateNow();
+  Date.now = () => now;
+  t.after(() => { Date.now = originalDateNow; });
+  const dom = createDom();
+  const fake = createFakeDevice();
+  await loadFreshApp(t, {
+    dom,
+    indexedDb: createIndexedDb({ [LOCAL_KEYS.calibrationState]: savedStorage()[LOCAL_KEYS.calibrationState] }),
+    device: fake.device,
+    query: "idle-status-keepalive",
+    setIntervalFn: (callback, delay) => {
+      intervals.push({ callback, delay });
+      return intervals.length;
+    }
+  });
+  await connectManual(dom);
+  const staleTimer = intervals.find(interval => interval.delay === 250);
+  const idleTimer = intervals.find(interval => interval.delay === 2000);
+  assert.ok(staleTimer);
+  assert.ok(idleTimer);
+
+  clickAction(dom, "navigate", { view: "calibrate" });
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Balloon calibration"), "ready calibration guidance");
+  assert.match(dom.elements.get("main-content").innerHTML, /The app will heat to the reference temperature/);
+  assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /Connect the Volcano first/);
+  clickAction(dom, "navigate", { view: "run" });
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Ready when you are"), "ready Run view");
+  assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
+
+  const readsBeforePoll = fake.reads.length;
+  now += 4000;
+  await idleTimer.callback();
+  assert.equal(fake.reads.length, readsBeforePoll + 4);
+  now += 7000;
+  staleTimer.callback();
+  assert.equal(dom.elements.get("connection-label").textContent, "Volcano connected");
+  assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
+
+  now += 4000;
+  staleTimer.callback();
+  assert.equal(dom.elements.get("connection-label").textContent, "Connection uncertain");
+  assert.match(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
+  clickAction(dom, "navigate", { view: "calibrate" });
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Refresh status or reconnect before calibrating"), "stale calibration guidance");
+  assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /Connect the Volcano first/);
+
+  const readsBeforeVisible = fake.reads.length;
+  dom.document.hidden = true;
+  dom.handlers.visibilitychange();
+  dom.document.hidden = false;
+  dom.handlers.visibilitychange();
+  await waitFor(() => fake.reads.length >= readsBeforeVisible + 4 && dom.elements.get("global-message").textContent === "Status refreshed.", "foreground recovery read");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(dom.elements.get("connection-label").textContent, "Volcano connected");
+  assert.deepEqual(fake.writes, []);
+  clickAction(dom, "navigate", { view: "run" });
+  await waitFor(() => dom.elements.get("main-content").innerHTML.includes("Ready when you are"), "recovered Run view");
+  assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /data-action="request-start"[^>]*disabled/);
+  assert.deepEqual(fake.writes, []);
+});
+
+test("idle polling respects hidden pages, Manual writes, and disconnect generations", async t => {
+  const intervals = [];
+  const dom = createDom();
+  const fake = createFakeDevice({ operationMs: 20 });
+  await loadFreshApp(t, {
+    dom,
+    indexedDb: createIndexedDb({ [LOCAL_KEYS.calibrationState]: savedStorage()[LOCAL_KEYS.calibrationState] }),
+    device: fake.device,
+    query: "idle-status-guards",
+    setIntervalFn: (callback, delay) => {
+      intervals.push({ callback, delay });
+      return intervals.length;
+    }
+  });
+  await connectManual(dom);
+  const idleTimer = intervals.find(interval => interval.delay === 2000);
+  assert.ok(idleTimer);
+
+  dom.document.hidden = true;
+  const readsBeforeHidden = fake.reads.length;
+  await idleTimer.callback();
+  assert.equal(fake.reads.length, readsBeforeHidden);
+  dom.document.hidden = false;
+
+  await openManual(dom);
+  clickAction(dom, "manual-heater-on");
+  await waitFor(() => dom.elements.get("start-modal").hidden === false, "Manual review before idle guard");
+  clickAction(dom, "confirm-manual");
+  await waitFor(() => fake.writes.includes(VOLCANO_UUIDS.heaterOn), "Manual write before idle guard");
+  const readsBeforeManual = fake.reads.length;
+  await idleTimer.callback();
+  assert.equal(fake.reads.length, readsBeforeManual);
+  await waitFor(() => dom.elements.get("global-message").textContent === "Heater on confirmed.", "Manual write completion");
+  clickAction(dom, "manual-heater-off");
+  await waitFor(() => dom.elements.get("global-message").textContent === "Heater off confirmed.", "Manual off completion");
+
+  const readsBeforeDisconnect = fake.reads.length;
+  const pendingPoll = idleTimer.callback();
+  await waitFor(() => fake.reads.length > readsBeforeDisconnect, "idle read before disconnect");
+  fake.device.emitDisconnect();
+  fake.state.current = 1900;
+  await pendingPoll;
+  assert.equal(dom.elements.get("connection-label").textContent, "Disconnected");
+  assert.doesNotMatch(dom.elements.get("main-content").innerHTML, /190\.0 °C/);
 });

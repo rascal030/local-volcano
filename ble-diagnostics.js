@@ -1,5 +1,5 @@
-import { LOCAL_KEYS, readLocalValue, writeLocalValue } from "./store.js";
-import { APP_VERSION } from "./version.js";
+import { LOCAL_KEYS, readLocalValue, writeLocalValue } from "./store.js?v=0.2.1";
+import { APP_VERSION } from "./version.js?v=0.2.1";
 
 const TEXT_FIELDS = ["stage", "operation", "outcome", "visibility", "errorName"];
 const DURATION_FIELDS = ["queueWaitMs", "executionMs"];

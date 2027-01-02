@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2027-01-02
+goal: Identify every published main-branch app release with an enforced
+  semantic version and matching annotated git tag.
