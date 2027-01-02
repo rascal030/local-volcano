@@ -1,4 +1,4 @@
-import { delay } from "./timing.js?v=0.3.3";
+import { delay } from "./timing.js?v=0.4.0";
 
 export function assertNoFault(status) {
   const first = status.prjstat1;

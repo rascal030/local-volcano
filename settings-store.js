@@ -1,5 +1,5 @@
-import { LOCAL_KEYS, readLocalValue, writeLocalValue } from "./store.js?v=0.3.3";
-import { DEFAULT_SETTINGS, assertValidSettings, normalizeSettings } from "./settings.js?v=0.3.3";
+import { LOCAL_KEYS, readLocalValue, writeLocalValue } from "./store.js?v=0.4.0";
+import { DEFAULT_SETTINGS, assertValidSettings, normalizeSettings } from "./settings.js?v=0.4.0";
 
 export class SettingsRepository {
   constructor({

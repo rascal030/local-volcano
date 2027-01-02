@@ -1189,6 +1189,96 @@ button {
   }
 }
 
+.library-actions {
+  margin: 0 0 1rem;
+}
+
+.editor-fields {
+  display: grid;
+  min-width: 0;
+  gap: 1rem;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.editor-fields:disabled {
+  opacity: 0.6;
+}
+
+.preset-step-editor {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.preset-step-editor-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 0.65rem;
+  align-items: end;
+  border: 1px solid var(--border);
+  border-radius: 0.85rem;
+  padding: 0.75rem;
+  background: var(--surface-soft);
+}
+
+.share-total {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.share-total.valid {
+  color: var(--accent);
+}
+
+.share-total.invalid {
+  color: var(--danger);
+}
+
+.calibration-editor {
+  margin-top: 0.25rem;
+  border-top: 1px solid var(--border);
+  padding-top: 1rem;
+}
+
+.calibration-editor h3,
+.calibration-editor p {
+  margin: 0;
+}
+
+.bootstrap-reference {
+  margin-top: 1rem;
+}
+
+.bootstrap-reference summary {
+  display: grid;
+  gap: 0.25rem;
+  cursor: pointer;
+}
+
+.reference-list {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.reference-list > div {
+  display: grid;
+  gap: 0.25rem;
+}
+
+@media (max-width: 44rem) {
+  .preset-step-editor-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .preset-step-editor-row .step-number,
+  .preset-step-editor-row .button {
+    grid-column: 1 / -1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

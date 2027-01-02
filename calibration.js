@@ -1,5 +1,5 @@
-import { waitForTemperature } from "./temperature.js?v=0.3.3";
-import { ActiveFillClock, delay } from "./timing.js?v=0.3.3";
+import { waitForTemperature } from "./temperature.js?v=0.4.0";
+import { ActiveFillClock, delay } from "./timing.js?v=0.4.0";
 
 export class CalibrationSession {
   constructor({

@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2027-01-02
+goal: Add a private local preset library with Git bootstrap import and direct,
+  validated editing of local calibration profiles without changing BLE timing.
