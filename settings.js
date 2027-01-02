@@ -1,6 +1,7 @@
 export const DEFAULT_SETTINGS = Object.freeze({
   deflationCompensationMs: 500,
-  lastPresetId: null
+  lastPresetId: null,
+  hapticFeedbackEnabled: true
 });
 
 export const SETTING_LIMITS = Object.freeze({
@@ -17,7 +18,7 @@ export function validateSettings(settings) {
   if (!isRecord(settings)) {
     return ["Settings must be an object."];
   }
-  const allowed = ["deflationCompensationMs", "lastPresetId"];
+  const allowed = ["deflationCompensationMs", "lastPresetId", "hapticFeedbackEnabled"];
   for (const key of Object.keys(settings)) {
     if (!allowed.includes(key)) {
       errors.push(`Settings contain unsupported field ${key}.`);
@@ -29,6 +30,9 @@ export function validateSettings(settings) {
   }
   if (Object.hasOwn(settings, "lastPresetId") && settings.lastPresetId !== null && (typeof settings.lastPresetId !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(settings.lastPresetId))) {
     errors.push("Last preset ID must be null or a valid preset ID.");
+  }
+  if (Object.hasOwn(settings, "hapticFeedbackEnabled") && typeof settings.hapticFeedbackEnabled !== "boolean") {
+    errors.push("Haptic feedback enabled must be a boolean.");
   }
   return errors;
 }

@@ -1,19 +1,66 @@
-import { CalibrationSession } from "./calibration.js?v=0.2.2";
-import { CalibrationRepository } from "./calibration-store.js?v=0.2.2";
-import { BleDiagnostics } from "./ble-diagnostics.js?v=0.2.2";
-import { canPollIdleStatus, createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "./connection-health.js?v=0.2.2";
-import { VolcanoControl } from "./control.js?v=0.2.2";
-import { PresetRunner } from "./execution.js?v=0.2.2";
-import { GitPresetSource, calculatePresetSchedule } from "./presets.js?v=0.2.2";
-import { APP_VERSION } from "./version.js?v=0.2.2";
-import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js?v=0.2.2";
-import { SettingsRepository } from "./settings-store.js?v=0.2.2";
-import { DeviceRepository } from "./device-store.js?v=0.2.2";
-import { VolcanoReadonlyClient } from "./volcano-ble.js?v=0.2.2";
-import { assertNoFault } from "./temperature.js?v=0.2.2";
+import { CalibrationSession } from "./calibration.js?v=0.3.0";
+import { CalibrationRepository } from "./calibration-store.js?v=0.3.0";
+import { BleDiagnostics } from "./ble-diagnostics.js?v=0.3.0";
+import { canPollIdleStatus, createConnectionHealth, isHealthyForStart, reduceConnectionHealth } from "./connection-health.js?v=0.3.0";
+import { VolcanoControl } from "./control.js?v=0.3.0";
+import { PresetRunner } from "./execution.js?v=0.3.0";
+import { GitPresetSource, calculatePresetSchedule } from "./presets.js?v=0.3.0";
+import { APP_VERSION } from "./version.js?v=0.3.0";
+import { DEFAULT_SETTINGS, SETTING_LIMITS } from "./settings.js?v=0.3.0";
+import { SettingsRepository } from "./settings-store.js?v=0.3.0";
+import { DeviceRepository } from "./device-store.js?v=0.3.0";
+import { VolcanoReadonlyClient } from "./volcano-ble.js?v=0.3.0";
+import { assertNoFault } from "./temperature.js?v=0.3.0";
+import { createHaptics, isHapticSupported } from "./haptics.js?v=0.3.0";
+import { createFillProgress, renderBalloonSvg, renderStepTimeline, renderPresetTimelineBar } from "./fill-progress.js?v=0.3.0";
 
 const byId = id => document.getElementById(id);
 const IDLE_STATUS_POLL_MS = 2000;
+
+const CONNECTING_MESSAGES = [
+  "Consulting the Volcano spirits…",
+  "Warming up the Bluetooth hamsters…",
+  "Asking the Volcano nicely…",
+  "Teaching Bluetooth to speak Volcano…",
+  "Bribing the BLE gods…",
+  "Convincing the pump it's not alone…",
+  "Polishing the balloon…",
+  "Downloading more RAM for Bluetooth…",
+  "Warming up the heater coils (metaphorically)…",
+  "Negotiating with the GATT layer…",
+  "Asking the device who it thinks it is…",
+  "Syncing vibes with the vaporizer…",
+  "Performing a Bluetooth handshake…",
+  "Tickling the radio waves…",
+  "Convincing iOS to share its toys…",
+  "Reading the Volcano's diary…",
+  "Waking up the BLE gremlins…",
+  "Asking Bluefy for a favor…",
+  "Charming the Bluetooth antenna…",
+  "Summoning the connection kraken…"
+];
+
+let connectingMessageIndex = 0;
+let connectingMessageTimer = null;
+
+function startConnectingMessages() {
+  stopConnectingMessages();
+  connectingMessageIndex = Math.floor(Math.random() * CONNECTING_MESSAGES.length);
+  state.message = CONNECTING_MESSAGES[connectingMessageIndex];
+  connectingMessageTimer = setInterval(() => {
+    connectingMessageIndex = (connectingMessageIndex + 1) % CONNECTING_MESSAGES.length;
+    state.message = CONNECTING_MESSAGES[connectingMessageIndex];
+    const banner = byId("global-message");
+    if (banner && state.connecting) banner.textContent = state.message;
+  }, 2200);
+}
+
+function stopConnectingMessages() {
+  if (connectingMessageTimer) {
+    clearInterval(connectingMessageTimer);
+    connectingMessageTimer = null;
+  }
+}
 const state = {
   view: "run",
   catalog: [],
@@ -55,8 +102,12 @@ const state = {
   live: { currentTemperature: null, targetTemperature: null, status: null, notificationStatus: null },
   message: "Loading local workspace…",
   error: null,
-  toastTimer: null
+  toastTimer: null,
+  haptics: null,
+  runSetupCollapsed: false
 };
+
+state.haptics = createHaptics({ enabled: state.settings.hapticFeedbackEnabled });
 
 state.diagnostics = new BleDiagnostics({
   redactions: () => [
@@ -280,6 +331,7 @@ function handleError(error) {
     flushDiagnostics();
   }
   state.error = message;
+  state.haptics?.play("error");
   render();
   showToast(state.error);
 }
@@ -291,6 +343,7 @@ function renderHeader() {
   const pill = byId("connection-pill");
   pill.classList.toggle("connected", health.status === "healthy");
   pill.classList.toggle("warning", health.status === "uncertain");
+  pill.classList.toggle("connecting", state.connecting);
   byId("connection-label").textContent = healthLabel();
   const connectButton = byId("connect-button");
   connectButton.textContent = state.connecting ? "Wait…" : state.connected ? "Disconnect" : "Connect";
@@ -331,11 +384,42 @@ function renderSchedule(schedule) {
 }
 
 function renderRunProgress(snapshot) {
-  const percent = snapshot.totalDurationMs > 0 ? Math.min(100, snapshot.elapsedMs / snapshot.totalDurationMs * 100) : 0;
-  return `<div class="run-summary"><strong id="run-state-message">${escapeHtml(snapshot.message)}</strong><span class="muted" id="run-progress-text">${formatDuration(snapshot.elapsedMs)} / ${formatDuration(snapshot.totalDurationMs)}</span></div>
-    <div class="progress-track" aria-label="Active fill progress"><div class="progress-bar" id="run-progress-bar" style="width:${percent}%"></div></div>
+  const schedule = currentSchedule();
+  const profile = activeProfile();
+  const progress = createFillProgress({ schedule, snapshot, profile });
+  const stateLabel = {
+    heating: "Heating up…",
+    filling: "Filling balloon…",
+    transition: "Switching temperature…",
+    stopping: "Stopping…",
+    stopped: "Stopped",
+    aborted: "Aborted — verify device",
+    unknown: "State unknown — verify device",
+    complete: "Target reached"
+  }[snapshot.state] ?? snapshot.message;
+
+  return `<div class="balloon-hero">
+    ${renderBalloonSvg(progress, { size: 220 })}
+    <p class="balloon-hero-state" id="run-state-message">${escapeHtml(stateLabel)}</p>
+    <p class="balloon-hero-time" id="run-progress-text">${formatDuration(snapshot.elapsedMs)} / ${formatDuration(snapshot.totalDurationMs)}</p>
+    ${renderStepTimeline(progress.steps)}
     ${snapshot.error ? `<p class="callout callout-danger">${escapeHtml(snapshot.error)}</p>` : ""}
-    <div class="button-row"><button class="button button-stop" data-action="stop-run" type="button">Stop heater &amp; pump</button></div>`;
+    <div class="button-row"><button class="button button-stop" data-action="stop-run" type="button">Stop heater &amp; pump</button></div>
+  </div>`;
+}
+
+function renderBalloonHeroIdle() {
+  const schedule = currentSchedule();
+  const preset = selectedPreset();
+  const profile = activeProfile();
+  const fakeSnapshot = { elapsedMs: 0, totalDurationMs: schedule?.totalDurationMs ?? 0, state: "idle", stepIndex: 0 };
+  const progress = createFillProgress({ schedule, snapshot: fakeSnapshot, profile });
+
+  return `<div class="balloon-hero balloon-hero-idle">
+    ${renderBalloonSvg(progress, { size: 200 })}
+    <p class="balloon-hero-label">${preset && profile ? `Ready to fill · ${escapeHtml(preset.name)}` : "Select a preset and calibration to begin"}</p>
+    ${schedule ? renderStepTimeline(progress.steps, { showLabels: true }) : ""}
+  </div>`;
 }
 
 function renderRecoveryContext() {
@@ -356,16 +440,17 @@ function renderTimingSettings(schedule) {
   const totalCompensationMs = compensationMs * stepCount;
   const minSeconds = SETTING_LIMITS.minDeflationCompensationMs / 1000;
   const maxSeconds = SETTING_LIMITS.maxDeflationCompensationMs / 1000;
-  return `<section class="timing-settings" aria-labelledby="timing-settings-title">
-    <div class="card-header"><div><h2 id="timing-settings-title">Deflation compensation</h2><p class="muted">One local setting · default 0.5 s per step</p></div><span class="badge badge-neutral">IndexedDB</span></div>
-    <form id="timing-settings-form" class="timing-form">
+  return `<details class="timing-details">
+    <summary class="timing-summary">
+      <span class="muted">Top-up: <strong>${formatDuration(compensationMs)}</strong>/step${stepCount ? ` · +${formatDuration(totalCompensationMs)} total` : ""}</span>
+      <span class="badge badge-neutral" style="font-size:0.6rem">${locked ? "Locked" : "Adjust"}</span>
+    </summary>
+    <form id="timing-settings-form" class="timing-form" style="margin-top:0.75rem">
       <label class="field">Extra pump time per step (seconds)<input class="input" name="deflationCompensationSeconds" type="number" min="${minSeconds}" max="${maxSeconds}" step="0.1" required value="${compensationMs / 1000}" ${locked ? "disabled" : ""}></label>
-      <button class="button button-secondary" type="submit" ${locked ? "disabled" : ""}>Save timing</button>
+      <button class="button button-secondary button-compact" type="submit" ${locked ? "disabled" : ""}>Save</button>
     </form>
-    <p class="muted">${stepCount ? `Adds ${formatDuration(compensationMs)} to each of ${stepCount} steps · ${formatDuration(totalCompensationMs)} total top-up.` : "Select a preset to calculate the total top-up."}</p>
-    ${locked ? `<p class="muted">Timing edits are locked during Start or Manual review, Manual commands, execution, calibration, or uncertain device state.</p>` : ""}
-    <p class="callout callout-warning">The default is a starting point, not a measured deflation rate. Extra pump time can overfill the balloon; adjust only with supervision and stop if the endpoint seems excessive.</p>
-  </section>`;
+    ${locked ? `<p class="muted" style="font-size:0.72rem">Locked during active workflows.</p>` : ""}
+  </details>`;
 }
 
 function renderRunView() {
@@ -374,26 +459,45 @@ function renderRunView() {
   const schedule = currentSchedule();
   const snapshot = state.runnerSnapshot;
   const canStart = presetStartReady();
-  return `<div class="section-heading"><div><span class="eyebrow">Balloon workflow</span><h2>Ready when you are</h2><p>Calibrated base plus local top-up; heat-up transitions are excluded.</p></div><span class="badge badge-neutral">Local BLE</span></div>
-    ${renderRecoveryContext()}
-    <div class="metrics-grid">
-      <div class="metric"><span class="metric-label">Current temperature</span><span class="metric-value" data-live="current-temperature">${formatTemperature(state.live.currentTemperature)}</span></div>
-      <div class="metric"><span class="metric-label">Target temperature</span><span class="metric-value" data-live="target-temperature">${formatTemperature(state.live.targetTemperature)}</span></div>
-    </div>
-    <section class="card">
-      <div class="card-header"><h2>Sequence</h2><span class="badge">${schedule ? formatDuration(schedule.totalDurationMs) : "Not ready"}</span></div>
-      <div class="form-grid">
-        <label class="field">Preset<select class="select" id="run-preset">${optionItems(state.catalog, state.selectedPresetId, "id", "name")}</select></label>
-        <label class="field">Balloon calibration<select class="select" id="run-profile">${optionItems(state.calibrationState.profiles, state.calibrationState.activeProfileId, "id", "name")}</select></label>
+  const isRunning = snapshot?.active || ["stopping", "unknown"].includes(snapshot?.state);
+  const currentStep = schedule && snapshot ? schedule.steps[snapshot.stepIndex] : null;
+
+  if (isRunning) {
+    return `<div class="section-heading"><div><span class="eyebrow">Balloon workflow</span><h2>Filling your balloon</h2><p>Keep the app open and your screen unlocked.</p></div><span class="badge">Local BLE</span></div>
+      ${renderRecoveryContext()}
+      ${renderRunProgress(snapshot)}
+      <div class="run-secondary-metrics">
+        <div class="metric"><span class="metric-label">Current</span><span class="metric-value" data-live="current-temperature">${formatTemperature(state.live.currentTemperature)}</span></div>
+        <div class="metric"><span class="metric-label">Target</span><span class="metric-value" data-live="target-temperature">${formatTemperature(state.live.targetTemperature)}</span></div>
+        <div class="metric"><span class="metric-label">Step</span><span class="metric-value">${currentStep ? `${snapshot.stepIndex + 1}/${schedule.steps.length}` : "—"}</span></div>
       </div>
-      ${renderTimingSettings(schedule)}
-      ${activeActuators(latestStatus()) && !sequenceWorkflowActive() ? `<p class="callout callout-warning">A manually controlled heater or pump is active. Stop it and confirm both are off before starting a preset.</p>` : ""}
-      ${!profile ? `<p class="callout callout-warning">Calibrate a balloon before running a preset. <button class="button button-secondary button-compact" data-action="navigate" data-view="calibrate" type="button">Open Calibrate</button></p>` : ""}
-      ${schedule ? renderSchedule(schedule) : `<div class="empty-state">${state.catalog.length ? "Loading schedule…" : "No presets available."}</div>`}
-      ${snapshot?.active || ["stopping", "unknown"].includes(snapshot?.state) ? renderRunProgress(snapshot) : `<div class="button-row"><button class="button button-start" data-action="request-start" type="button" ${canStart ? "" : "disabled"}>Review &amp; start</button></div>`}
+      <p class="callout callout-warning">Backgrounding aborts the sequence. Stop commands can fail if Bluetooth drops; always verify the device physically.</p>`;
+  }
+
+  return `<div class="section-heading"><div><span class="eyebrow">Balloon workflow</span><h2>Fill your balloon</h2><p>Calibrated base plus local top-up; heat-up transitions are excluded.</p></div><span class="badge badge-neutral">Local BLE</span></div>
+    ${renderRecoveryContext()}
+    ${renderBalloonHeroIdle()}
+    <div class="run-secondary-metrics">
+      <div class="metric"><span class="metric-label">Current</span><span class="metric-value" data-live="current-temperature">${formatTemperature(state.live.currentTemperature)}</span></div>
+      <div class="metric"><span class="metric-label">Target</span><span class="metric-value" data-live="target-temperature">${formatTemperature(state.live.targetTemperature)}</span></div>
+      <div class="metric"><span class="metric-label">Est. time</span><span class="metric-value">${schedule ? formatDuration(schedule.totalDurationMs) : "—"}</span></div>
+    </div>
+    <section class="card run-setup-card ${state.runSetupCollapsed ? "collapsed" : ""}">
+      <button class="run-setup-toggle" data-action="toggle-run-setup" type="button">Sequence setup</button>
+      <div class="run-setup-body">
+        <div class="form-grid" style="margin-top:1rem">
+          <label class="field">Preset<select class="select" id="run-preset">${optionItems(state.catalog, state.selectedPresetId, "id", "name")}</select></label>
+          <label class="field">Balloon calibration<select class="select" id="run-profile">${optionItems(state.calibrationState.profiles, state.calibrationState.activeProfileId, "id", "name")}</select></label>
+        </div>
+        ${renderTimingSettings(schedule)}
+        ${activeActuators(latestStatus()) && !sequenceWorkflowActive() ? `<p class="callout callout-warning">A manually controlled heater or pump is active. Stop it and confirm both are off before starting a preset.</p>` : ""}
+        ${!profile ? `<p class="callout callout-warning">Calibrate a balloon before running a preset. <button class="button button-secondary button-compact" data-action="navigate" data-view="calibrate" type="button">Open Calibrate</button></p>` : ""}
+        ${schedule ? renderSchedule(schedule) : `<div class="empty-state">${state.catalog.length ? "Loading schedule…" : "No presets available."}</div>`}
+      </div>
+      <div class="button-row"><button class="button button-start" data-action="request-start" type="button" ${canStart ? "" : "disabled"}>Review &amp; start filling</button></div>
       ${snapshot?.error && !snapshot.active ? `<p class="callout callout-danger">${escapeHtml(snapshot.error)}</p>` : ""}
-      <p class="callout callout-warning">Keep this app open and your screen unlocked. Backgrounding aborts the sequence. Stop commands can fail if Bluetooth drops; always verify the device physically.</p>
-    </section>`;
+    </section>
+    <p class="callout callout-warning">Keep this app open and your screen unlocked. Backgrounding aborts the sequence. Stop commands can fail if Bluetooth drops; always verify the device physically.</p>`;
 }
 
 function renderPresetsView() {
@@ -406,6 +510,7 @@ function renderPresetsView() {
       }
       return `<article class="card preset-card ${preset.id === state.selectedPresetId ? "selected" : ""}">
         <div class="preset-card-header"><div><span class="eyebrow">${escapeHtml(preset.id)}</span><h3>${escapeHtml(preset.name)}</h3></div><span class="badge badge-neutral">Git</span></div>
+        ${renderPresetTimelineBar(preset)}
         <ol class="step-list">${preset.steps.map((step, index) => `<li class="step-item"><span class="step-number">${index + 1}</span><span class="step-temp">${step.temperatureC} °C</span><span class="step-meta">${step.sharePercent.toFixed(2)}%</span></li>`).join("")}</ol>
         <div class="run-summary"><span class="muted">Estimated active fill · includes ${formatDuration(state.settings.deflationCompensationMs)} top-up / step</span><strong>${duration === null ? "Calibrate for timing" : formatDuration(duration)}</strong></div>
         <button class="button button-secondary" data-action="use-preset" data-id="${escapeHtml(preset.id)}" type="button">Use this preset</button>
@@ -581,6 +686,19 @@ function renderDeviceView() {
     </section>
     ${renderSavedDevice()}
     ${renderConnectionHealth()}
+    <section class="card" id="settings-card">
+      <div class="card-header"><h2>Settings</h2><span class="badge badge-neutral">Local only</span></div>
+      <div class="settings-toggle-row">
+        <div class="settings-toggle-label">
+          <strong>Haptic feedback</strong>
+          <span>${isHapticSupported() ? "Vibration on key actions and alerts" : "Not supported on this device"}</span>
+        </div>
+        <label class="toggle-switch">
+          <input type="checkbox" data-action="toggle-haptics" ${state.settings.hapticFeedbackEnabled ? "checked" : ""} ${isHapticSupported() ? "" : "disabled"}>
+          <span class="toggle-switch-slider"></span>
+        </label>
+      </div>
+    </section>
     ${renderDiagnostics()}
     <section class="card"><h2>Privacy boundary</h2><p class="muted">The app downloads static code and bootstrap presets only. Calibration, selected profiles, serial number, device status, and diagnostics are not sent to GitHub or any analytics service. IndexedDB is specific to this browser and website origin.</p><p class="callout callout-warning">Actuator commands are sent only after you explicitly start calibration, a preset, a reviewed Manual command, an immediate Manual off action, or Stop. Firmware updates and PRJSTAT writes are not implemented.</p></section>`;
 }
@@ -628,8 +746,24 @@ function updateLiveRegions() {
   if (runMessage && runner) runMessage.textContent = runner.message;
   const progressText = byId("run-progress-text");
   if (progressText && runner) progressText.textContent = `${formatDuration(runner.elapsedMs)} / ${formatDuration(runner.totalDurationMs)}`;
-  const progressBar = byId("run-progress-bar");
-  if (progressBar && runner) progressBar.style.width = `${runner.totalDurationMs ? Math.min(100, runner.elapsedMs / runner.totalDurationMs * 100) : 0}%`;
+  const balloonFills = document.querySelectorAll(".balloon-fill-rect");
+  if (balloonFills.length > 0 && runner && runner.totalDurationMs > 0) {
+    const schedule = currentSchedule();
+    const profile = activeProfile();
+    const progress = createFillProgress({ schedule, snapshot: runner, profile });
+    const size = 220;
+    const balloonTop = size * 0.08;
+    const balloonBottom = size * 0.80;
+    const balloonHeight = balloonBottom - balloonTop;
+    const fillY = balloonBottom - (balloonHeight * progress.targetRatio);
+    balloonFills.forEach(fill => {
+      fill.setAttribute("y", String(fillY));
+      fill.setAttribute("height", String(balloonBottom - fillY + 10));
+    });
+    document.querySelectorAll(".balloon-percent-text").forEach(text => {
+      text.textContent = `${progress.displayPercent}%`;
+    });
+  }
   const calibrationElapsed = byId("calibration-elapsed");
   if (calibrationElapsed && calibration) calibrationElapsed.textContent = formatDuration(calibration.elapsedMs);
   const calibrationMessage = byId("calibration-state-message");
@@ -643,6 +777,12 @@ function handleRunnerUpdate(snapshot, attemptId) {
   state.live.currentTemperature = snapshot.currentTemperature;
   state.live.targetTemperature = snapshot.targetTemperature;
   if (snapshot.status?.complete) publishCompleteStatus(snapshot.status);
+  if (previous && previous.state !== snapshot.state) {
+    if (snapshot.state === "complete") state.haptics.play("complete");
+    else if (snapshot.state === "stopped" || snapshot.state === "aborted") state.haptics.play("stop");
+    else if (snapshot.state === "unknown") state.haptics.play("error");
+    else if (previous.stepIndex !== snapshot.stepIndex) state.haptics.play("stepComplete");
+  }
   if (!previous || previous.state !== snapshot.state || previous.stepIndex !== snapshot.stepIndex) {
     render();
   } else {
@@ -758,6 +898,7 @@ function handleUnexpectedDisconnect(attemptId) {
   detachConnection({ preserveLastConfirmed: true });
   state.error = message;
   state.message = message;
+  state.haptics.play("disconnect");
   render();
   flushDiagnostics();
 }
@@ -800,6 +941,7 @@ async function connect({ device: providedDevice = null, automatic = false } = {}
   else if (["connecting", "connected"].includes(state.autoConnectStatus)) state.autoConnectStatus = "idle";
   state.error = null;
   state.message = automatic ? "Reconnecting to the saved Volcano…" : "Opening the Bluetooth device chooser…";
+  startConnectingMessages();
   state.diagnosticReport = null;
   dispatchHealth({ type: "connect-start", attemptId });
   state.diagnostics.record({
@@ -870,6 +1012,8 @@ async function connect({ device: providedDevice = null, automatic = false } = {}
     if (attemptId !== state.activeAttemptId) return false;
     publishCompleteStatus(status);
     state.connected = true;
+    stopConnectingMessages();
+    state.haptics.play("connect");
     dispatchHealth({ type: "connect-success", attemptId, timestamp: Date.now() });
     state.diagnostics.record({ generation: attemptId, stage: "connect", operation: "system", outcome: "success" });
     state.lastConfirmedSession = null;
@@ -891,9 +1035,11 @@ async function connect({ device: providedDevice = null, automatic = false } = {}
     });
     if (attemptId === state.activeAttemptId) {
       const eventType = state.connectionHealth.status === "connecting" ? "connect-failure" : "disconnect";
+      stopConnectingMessages();
       detachConnection({ preserveLastConfirmed: false });
       dispatchHealth({ type: eventType, attemptId, error: error.message });
       state.error = error.message;
+      state.haptics.play("error");
       if (automatic) state.autoConnectStatus = "failed";
     }
     if (client) await client.disconnect().catch(() => {});
@@ -901,6 +1047,7 @@ async function connect({ device: providedDevice = null, automatic = false } = {}
   } finally {
     if (attemptId === state.connectionAttemptCounter) {
       state.connecting = false;
+      stopConnectingMessages();
       render();
     }
     await flushDiagnostics();
@@ -1262,73 +1409,103 @@ async function clearDiagnostics() {
 async function handleAction(button) {
   const action = button.dataset.action;
   if (action === "navigate") {
+    state.haptics.play("tap");
     state.view = button.dataset.view;
     render();
   } else if (action === "toggle-connection") {
+    state.haptics.play("tap");
     await (state.connected ? disconnect() : connect());
+  } else if (action === "toggle-run-setup") {
+    state.haptics.play("tap");
+    state.runSetupCollapsed = !state.runSetupCollapsed;
+    render();
   } else if (action === "use-preset") {
+    state.haptics.play("tap");
     state.selectedPresetId = button.dataset.id;
     state.settings = await state.settingsRepository.setLastPreset(state.selectedPresetId);
     state.view = "run";
     render();
   } else if (action === "request-start") {
+    state.haptics.play("tap");
     openStartModal();
   } else if (action === "cancel-start") {
+    state.haptics.play("tap");
     closeActionModal();
     render();
   } else if (action === "confirm-start") {
+    state.haptics.play("confirm");
     await startRunner();
   } else if (action === "confirm-manual") {
+    state.haptics.play("confirm");
     await confirmManualCommand();
   } else if (action === "manual-heater-on") {
+    state.haptics.play("tap");
     reviewManualCommand({ type: "heater", enabled: true });
   } else if (action === "manual-heater-off") {
+    state.haptics.play("stop");
     await runManualCommand({ type: "heater", enabled: false });
   } else if (action === "manual-pump-on") {
+    state.haptics.play("tap");
     reviewManualCommand({ type: "pump", enabled: true });
   } else if (action === "manual-pump-off") {
+    state.haptics.play("stop");
     await runManualCommand({ type: "pump", enabled: false });
   } else if (action === "stop-run") {
+    state.haptics.play("stop");
     await state.runner?.stop();
     render();
   } else if (action === "stop-active") {
+    state.haptics.play("stop");
     await stopActiveSessions();
     render();
     await flushDiagnostics();
   } else if (action === "refresh-status") {
+    state.haptics.play("tap");
     await refreshStatus();
   } else if (action === "copy-diagnostics") {
+    state.haptics.play("tap");
     await copyDiagnosticsReport();
   } else if (action === "clear-diagnostics") {
+    state.haptics.play("tap");
     state.confirmClearDiagnostics = true;
     render();
   } else if (action === "confirm-clear-diagnostics") {
+    state.haptics.play("confirm");
     await clearDiagnostics();
   } else if (action === "cancel-clear-diagnostics") {
+    state.haptics.play("tap");
     state.confirmClearDiagnostics = false;
     render();
   } else if (action === "forget-device") {
+    state.haptics.play("tap");
     state.confirmForgetDevice = true;
     render();
   } else if (action === "confirm-forget-device") {
+    state.haptics.play("confirm");
     await forgetSavedDevice();
   } else if (action === "cancel-forget-device") {
+    state.haptics.play("tap");
     state.confirmForgetDevice = false;
     render();
   } else if (action === "select-profile") {
+    state.haptics.play("tap");
     await state.repository.setActiveProfile(button.dataset.id);
     refreshCalibrationState();
     render();
   } else if (action === "recalibrate-profile") {
+    state.haptics.play("tap");
     state.calibrationDraft = state.calibrationState.profiles.find(profile => profile.id === button.dataset.id);
     state.view = "calibrate";
     render();
   } else if (action === "start-filling") {
+    state.haptics.play("confirm");
     await state.calibrationSession?.startFilling();
     render();
   } else if (action === "mark-full") {
+    state.haptics.play("confirm");
     await completeCalibration();
   } else if (action === "cancel-calibration") {
+    state.haptics.play("stop");
     const session = state.calibrationSession;
     await session?.cancel();
     if (session?.state !== "unknown") {
@@ -1338,7 +1515,15 @@ async function handleAction(button) {
     }
     render();
   } else if (action === "save-pending-calibration") {
+    state.haptics.play("confirm");
     await savePendingCalibration();
+  } else if (action === "toggle-haptics") {
+    const newValue = !state.settings.hapticFeedbackEnabled;
+    state.settings = await state.settingsRepository.setHapticFeedbackEnabled(newValue);
+    state.haptics.setEnabled(newValue);
+    if (newValue) state.haptics.play("confirm");
+    state.message = `Haptic feedback ${newValue ? "enabled" : "disabled"}.`;
+    render();
   }
 }
 

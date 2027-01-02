@@ -1,4 +1,4 @@
-import { LOCAL_KEYS, readLocalValue, writeLocalValue } from "./store.js?v=0.2.2";
+import { LOCAL_KEYS, readLocalValue, writeLocalValue } from "./store.js?v=0.3.0";
 
 const NULLABLE_TEXT_FIELDS = ["name", "model", "serialNumber", "firmware", "bleFirmware"];
 

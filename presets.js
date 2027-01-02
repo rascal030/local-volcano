@@ -1,4 +1,4 @@
-import { SETTING_LIMITS } from "./settings.js?v=0.2.2";
+import { SETTING_LIMITS } from "./settings.js?v=0.3.0";
 
 export const PRESET_LIMITS = Object.freeze({
   maxPresets: 5,
@@ -168,7 +168,7 @@ export function calculatePresetSchedule(preset, fullFillMs, { deflationCompensat
 }
 
 export class GitPresetSource {
-  constructor({ url = "./presets.json?v=0.2.2", fetchImpl } = {}) {
+  constructor({ url = "./presets.json?v=0.3.0", fetchImpl } = {}) {
     this.url = url;
     this.fetchImpl = fetchImpl ?? globalThis.fetch.bind(globalThis);
   }

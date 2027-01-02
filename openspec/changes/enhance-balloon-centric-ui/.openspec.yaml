@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2025-01-02
+goal: Redesign the Run view around balloon fill visualization, add haptic
+  feedback, preset step timelines, and a delightful connection experience.
